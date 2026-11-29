@@ -4,7 +4,7 @@ import { repeat } from "lit/directives/repeat.js";
 import { sharedStyles } from "./shared-styles";
 import { DragDropMixin } from "./drag-drop-mixin";
 import type { Room } from "../types";
-import type { HomeAssistant } from "../../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../../types/ha";
 import { getLocalizeFunction } from "../../localize";
 import "./editor-room-shp";
 

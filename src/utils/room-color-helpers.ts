@@ -1,4 +1,4 @@
-import type { HomeAssistant } from "../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../types/ha";
 import type { Room, EntityConfig } from "../cards/types";
 import type { ScalableHousePlanConfig } from "../cards/scalable-house-plan";
 

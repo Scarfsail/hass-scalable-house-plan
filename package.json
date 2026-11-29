@@ -6,6 +6,7 @@
   "scripts": {
     "build-dev": "vite build --mode development",
     "build-prod": "vite build",
+    "typecheck": "tsc -p . --noEmit && tsc -p tsconfig.test.json --noEmit",
     "watch": "vite build --watch --mode development",
     "test": "playwright test",
     "test:headed": "playwright test --headed",

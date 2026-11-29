@@ -1,7 +1,7 @@
 import { LitElement, html, css } from "lit-element";
 import { customElement, property, state } from "lit/decorators.js";
 import { sharedStyles } from "../shared-styles";
-import type { HomeAssistant } from "../../../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../../../types/ha";
 import type { ElementConfig } from "../../types";
 
 /**

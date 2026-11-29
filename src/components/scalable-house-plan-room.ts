@@ -1,6 +1,6 @@
 import { LitElement, html, svg, css, TemplateResult } from "lit-element";
 import { customElement, property, state } from "lit/decorators.js";
-import type { HomeAssistant } from "../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../types/ha";
 import { actionHandler, type ActionHandlerEvent } from "../utils/action-handler";
 import type { Room, EntityConfig, RoomEntityCache } from "../cards/types";
 import type { ScalableHousePlanConfig, HouseCache } from "../cards/scalable-house-plan";

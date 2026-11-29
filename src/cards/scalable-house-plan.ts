@@ -1,9 +1,7 @@
 import { LitElement, html, css } from "lit-element"
 import { nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
-import type { HomeAssistant } from "../../hass-frontend/src/types";
-import type { LovelaceCard, LovelaceCardEditor } from "../../hass-frontend/src/panels/lovelace/types";
-import type { LovelaceCardConfig } from "../../hass-frontend/src/data/lovelace/config/card";
+import type { HomeAssistant, LovelaceCard, LovelaceCardConfig, LovelaceCardEditor } from "../../types/ha";
 import { getAreaEntities, getAllRoomEntityIds, analyzeRoomEntities, isGroupShp } from "../utils";
 import "./scalable-house-plan-overview";
 import "./scalable-house-plan-detail";

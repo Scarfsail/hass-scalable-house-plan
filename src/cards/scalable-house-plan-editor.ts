@@ -1,7 +1,6 @@
 import { LitElement, html, css } from "lit-element";
 import { customElement, property, state, query } from "lit/decorators.js";
-import type { HomeAssistant } from "../../hass-frontend/src/types";
-import type { LovelaceCardEditor } from "../../hass-frontend/src/panels/lovelace/types";
+import type { HomeAssistant, LovelaceCardEditor } from "../../types/ha";
 import type { Room, EntityConfig, PositionScalingMode } from "./types";
 import type { ScalableHousePlanConfig } from "./scalable-house-plan";
 import { sharedStyles } from "./editor-components/shared-styles";

@@ -1,5 +1,5 @@
 import type { ActionConfig } from "../elements/base/element-base";
-import type { HomeAssistant } from "../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../types/ha";
 
 /**
  * Domains that are considered "actionable" by default - entities that can be toggled or controlled

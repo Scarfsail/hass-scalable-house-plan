@@ -4,7 +4,7 @@ import "../components/last-change-text-shp";
 
 import { ElementEntityBaseConfig, ElementEntityArmableBase } from "./base/";
 import type { HassEntity } from "home-assistant-js-websocket";
-import type { HomeAssistant } from "../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../types/ha";
 import type { AlarmoSensorState } from "../utils/alarmo";
 import { planDropShadow } from "../utils/plan-styles";
 import { handleAction } from "../utils/handle-action";

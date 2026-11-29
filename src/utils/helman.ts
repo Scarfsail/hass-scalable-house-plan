@@ -1,4 +1,4 @@
-import type { HomeAssistant } from "../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../types/ha";
 
 /** Helman's public element that opens a device's detail for an entity (Scarfsail/hass-helman). */
 export const HELMAN_ENTITY_DETAIL_TAG = "helman-entity-detail";

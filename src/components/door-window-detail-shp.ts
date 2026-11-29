@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing, PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import type { HassEntity } from "home-assistant-js-websocket";
-import type { HomeAssistant } from "../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../types/ha";
 import { getLocalizeFunction, type LocalizeFunction } from "../localize";
 import { Utils } from "../utils/utils";
 import { timerService } from "../utils/timer-service";

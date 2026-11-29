@@ -1,7 +1,7 @@
 import { LitElement, html, PropertyValues } from "lit-element";
 import { customElement, property, query } from "lit/decorators.js";
 import { sharedStyles } from "./shared-styles";
-import type { HomeAssistant } from "../../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../../types/ha";
 import type { PlanConfig } from "../types";
 
 /** Returns true only for plain (non-null, non-array) objects */

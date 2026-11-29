@@ -1,6 +1,6 @@
 import { LitElement, TemplateResult, css, html, nothing } from "lit"
 import { property, state } from "lit/decorators.js";
-import type { HomeAssistant } from "../../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../../types/ha";
 import type { HassEntity } from "home-assistant-js-websocket";
 import { ElementBase, ElementBaseConfig } from "./element-base";
 import { handleAction } from "../../utils/handle-action";

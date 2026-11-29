@@ -1,5 +1,5 @@
 import { STATE_RUNNING } from "home-assistant-js-websocket";
-import type { HomeAssistant } from "../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../types/ha";
 
 const RELOAD_DELAY_MS = 10_000;
 

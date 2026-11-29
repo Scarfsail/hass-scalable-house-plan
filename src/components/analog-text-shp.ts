@@ -7,7 +7,7 @@ import { shortenNumberAndAddPrefixUnits, ShortenNumberPrefixType, evalJsTemplate
 import type { GaugeConfig, ResolvedGaugeConfig } from '../utils/gauge-presets';
 import { resolveGaugeConfig, getColorForValue, calculateBarWidth } from '../utils/gauge-presets';
 import { getHourlyHistory, subscribeHourlyHistory, scheduleHourlyTick } from '../utils/entity-history';
-import type { HomeAssistant } from '../../hass-frontend/src/types';
+import type { HomeAssistant } from '../../types/ha';
 import './gauge-pill-shp';
 
 @customElement('analog-text-shp')
