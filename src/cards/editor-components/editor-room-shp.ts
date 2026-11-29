@@ -2,7 +2,7 @@ import { LitElement, html, css, PropertyValues } from "lit-element";
 import { customElement, property, query, state } from "lit/decorators.js";
 import { sharedStyles } from "./shared-styles";
 import type { Room } from "../types";
-import type { HomeAssistant } from "../../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../../types/ha";
 import { getRoomIcon, getRoomName } from "../../utils";
 import { getLocalizeFunction, type LocalizeFunction } from "../../localize";
 import "./editor-elements-shp";

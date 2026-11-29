@@ -1,5 +1,5 @@
 import type { HassEntity } from "home-assistant-js-websocket";
-import { HomeAssistant } from "../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../types/ha";
 import { html } from "lit";
 
 const jsTemplateRegex = new RegExp('\\[\\[\\[([^]*)\\]\\]\\]', 'gm');

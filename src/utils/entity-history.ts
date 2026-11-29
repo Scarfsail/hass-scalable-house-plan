@@ -1,4 +1,4 @@
-import type { HomeAssistant } from '../../hass-frontend/src/types';
+import type { HomeAssistant } from '../../types/ha';
 
 export interface EntityHistoryState {
   s: string;

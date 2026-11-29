@@ -2,7 +2,7 @@ import { html, css, nothing } from "lit"
 import { customElement, property, state } from "lit/decorators.js";
 import { styleMap } from "lit/directives/style-map.js";
 import { ElementBase, ElementBaseConfig } from "./base";
-import type { HomeAssistant } from "../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../types/ha";
 import type { EntityConfig } from "../cards/types";
 import type { CreateCardElement } from "../utils";
 import { getOrCreateElementCard } from "../utils/card-element-cache";

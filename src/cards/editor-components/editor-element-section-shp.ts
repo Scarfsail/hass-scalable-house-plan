@@ -2,7 +2,7 @@ import { LitElement, html, css, PropertyValues } from "lit-element";
 import { customElement, property, query, state } from "lit/decorators.js";
 import { unsafeStatic, html as staticHtml } from 'lit/static-html.js';
 import { sharedStyles } from "./shared-styles";
-import type { HomeAssistant } from "../../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../../types/ha";
 import type { ElementConfig } from "../types";
 import "./element-editors"; // Import all element visual editors
 

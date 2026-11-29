@@ -1,4 +1,4 @@
-import type { HomeAssistant } from "../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../types/ha";
 export interface AlarmoAreaEntity {
     entity_id: string;
     area_id: string;

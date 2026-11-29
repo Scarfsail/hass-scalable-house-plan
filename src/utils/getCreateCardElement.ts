@@ -1,5 +1,4 @@
-import type { LovelaceCardConfig } from "../../hass-frontend/src/data/lovelace/config/card";
-import type { LovelaceCard } from "../../hass-frontend/src/panels/lovelace/types";
+import type { LovelaceCard, LovelaceCardConfig } from "../../types/ha";
 
 export type CreateCardElement = ((config: LovelaceCardConfig) => LovelaceCard) | null;
 

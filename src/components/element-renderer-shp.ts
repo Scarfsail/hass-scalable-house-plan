@@ -1,6 +1,6 @@
 import { html, TemplateResult } from "lit-element";
 import { keyed } from "lit/directives/keyed.js";
-import type { HomeAssistant } from "../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../types/ha";
 import { DragController } from "../utils/drag-controller";
 import type { Room, EntityConfig, PositionScalingMode, ElementDefaultConfig } from "../cards/types";
 import type { HouseCache } from "../cards/scalable-house-plan";

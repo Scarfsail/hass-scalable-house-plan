@@ -3,7 +3,7 @@
  * `plan.overview_active_only` layout flag.
  */
 
-import type { HomeAssistant } from "../../hass-frontend/src/types";
+import type { HomeAssistant } from "../../types/ha";
 
 const UNAVAILABLE_STATES = new Set(["unavailable", "unknown"]);
 

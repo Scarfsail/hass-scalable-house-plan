@@ -4,11 +4,11 @@ The card is written in TypeScript with [Lit](https://lit.dev/) and bundled with 
 
 ## Build
 
-The code uses Home Assistant's frontend types, so clone [home-assistant/frontend](https://github.com/home-assistant/frontend) into `hass-frontend/` first (it is git-ignored).
+The Home Assistant frontend types the card uses are copied into `types/ha.d.ts`, so a fresh clone builds and type-checks on its own.
 
 ```bash
-git clone https://github.com/home-assistant/frontend hass-frontend
 npm install
+npm run typecheck    # type-checks the card, the tests and the scripts
 npm run build-prod   # dist/scalable-house-plan-prod.js, minified (the released file)
 npm run build-dev    # dist/scalable-house-plan-dev.js, with a source map
 npm run watch        # rebuilds the dev bundle on every change
@@ -16,7 +16,7 @@ npm run watch        # rebuilds the dev bundle on every change
 
 To try a build, add `dist/scalable-house-plan-dev.js` as a dashboard resource of a development Home Assistant (for example by serving the repository from `config/www/`).
 
-Releases are made by semantic-release on every push to `main`, from the commit messages (Angular convention: `feat:` makes a minor release, `fix:` a patch).
+CI (`.github/workflows/release.yml`) runs `npm run typecheck` and `npm run build-prod` on every pull request and every push to `main`. On a push to `main`, semantic-release then makes a release from the commit messages, but only once both have passed (Angular convention: `feat:` makes a minor release, `fix:` a patch).
 
 ## End-to-end tests
 
