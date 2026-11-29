@@ -17,10 +17,9 @@ export default defineConfig(({ mode }) => {
             assetsDir: "compiled",
             sourcemap: !isProduction, // Enable source maps in development mode
             minify: isProduction, // Minify only in production mode
-            rollupOptions: {
+            rolldownOptions: {
                 output: {
-                    inlineDynamicImports: true,
-                    manualChunks: undefined
+                    codeSplitting: false
                 }
             }
         },
