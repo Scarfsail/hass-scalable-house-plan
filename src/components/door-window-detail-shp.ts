@@ -371,8 +371,9 @@ export class DoorWindowDetail extends LitElement {
     private _getSensorLabel(): string {
         const deviceClass = this.hass.states[this.entityId]?.attributes.device_class;
         const known: Record<string, string> = { door: '🚪', garage_door: '🚗', window: '🪟' };
-        return known[deviceClass]
-            ? `${known[deviceClass]} ${this.localize(`door_window.sensor_${deviceClass}`)}`
+        const icon = deviceClass ? known[deviceClass] : undefined;
+        return icon
+            ? `${icon} ${this.localize(`door_window.sensor_${deviceClass}`)}`
             : `📡 ${this.localize('door_window.sensor_other')}`;
     }
 
