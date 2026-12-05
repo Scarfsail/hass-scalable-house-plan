@@ -37,6 +37,11 @@ export default defineConfig({
     },
 
     projects: [
+        // 0. Offline unit tests (no browser, no Home Assistant).
+        {
+            name: "unit",
+            testMatch: /unit\/.*\.spec\.ts/,
+        },
         // 1. Logs in and provisions the dedicated test dashboard. Runs first.
         {
             name: "setup",
@@ -45,6 +50,7 @@ export default defineConfig({
         // 2. The actual tests, reusing the saved auth state.
         {
             name: "chromium",
+            testIgnore: /unit\/.*\.spec\.ts/,
             use: {
                 ...devices["Desktop Chrome"],
                 storageState: STORAGE_STATE,

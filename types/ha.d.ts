@@ -74,6 +74,15 @@ export interface HomeAssistant {
   callWS<T>(msg: MessageBase): Promise<T>;
   formatEntityState(stateObj: HassEntity, state?: string): string;
   formatEntityAttributeValue(stateObj: HassEntity, attribute: string, value?: any): string;
+  formatEntityName?(
+    stateObj: HassEntity,
+    type:
+      | string
+      | { type: "entity" | "device" | "area" | "floor" }
+      | { type: "text"; text: string }
+      | Array<{ type: "entity" | "device" | "area" | "floor" } | { type: "text"; text: string }>
+      | undefined,
+  ): string;
 }
 
 /** `data/lovelace/config/card.ts`. */

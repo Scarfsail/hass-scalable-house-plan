@@ -8,6 +8,7 @@ import { timerService } from "../utils/timer-service";
 import { AlarmoSensorAndArea, getAlarmoSensorAndArea, getAlarmoSensorState } from "../utils/alarmo";
 import { CoverAction, getCoverActionColor, getCoverActions, performCoverAction } from "../utils/cover-actions";
 import type { EntityHistoryState } from "../utils/entity-history";
+import { entityDisplayName } from "../utils/entity-name";
 import { DARK_CHIP, getControlColors, getPartialPosition, getSensorColor } from "../elements/door-window-shp";
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -215,7 +216,7 @@ export class DoorWindowDetail extends LitElement {
             <div class="backdrop" @click=${this._close}></div>
             <div class="panel">
                 <div class="header">
-                    <span>${sensor.attributes.friendly_name ?? this.entityId}</span>
+                    <span>${entityDisplayName(this.hass, this.entityId)}</span>
                     <button class="close" @click=${this._close}>✕</button>
                 </div>
                 ${this._renderSensorLine(sensor)}

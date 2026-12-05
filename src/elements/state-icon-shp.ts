@@ -2,6 +2,7 @@ import { html, css } from "lit"
 import { customElement } from "lit/decorators.js";
 import { ElementEntityBase, ElementEntityBaseConfig } from "./base";
 import { planTextShadow, planDropShadow } from '../utils/plan-styles';
+import { entityDisplayName } from '../utils/entity-name';
 import { HassEntity } from "home-assistant-js-websocket";
 
 interface StateIconElementConfig extends ElementEntityBaseConfig {
@@ -101,7 +102,7 @@ export class StateIconElement extends ElementEntityBase<StateIconElementConfig> 
             infoLabel = this.getTriggerIndicator(entity);
         } else if (showTitle) {
             // Show title if trigger is not enabled
-            const titleText = this._config?.title || entity.attributes.friendly_name || entity.entity_id;
+            const titleText = this._config?.title || entityDisplayName(this.hass, entity.entity_id);
             infoLabel = html`<div class="info-label title">${titleText}</div>`;
         }
         
