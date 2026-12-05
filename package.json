@@ -9,6 +9,7 @@
     "typecheck": "tsc -p . --noEmit && tsc -p tsconfig.test.json --noEmit",
     "watch": "vite build --watch --mode development",
     "test": "playwright test",
+    "test:unit": "playwright test --project=unit",
     "test:headed": "playwright test --headed",
     "test:ui": "playwright test --ui",
     "test:report": "playwright show-report",

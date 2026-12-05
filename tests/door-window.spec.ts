@@ -143,6 +143,13 @@ async function popupOpen(page: Page): Promise<boolean> {
     return page.evaluate(() => !!(window as any).__dw.el.shadowRoot.querySelector("door-window-detail-shp"));
 }
 
+async function popupHeader(page: Page): Promise<string | null> {
+    return page.evaluate(() => {
+        const popup = (window as any).__dw.el.shadowRoot.querySelector("door-window-detail-shp");
+        return popup?.shadowRoot?.querySelector(".header span")?.textContent?.trim() ?? null;
+    });
+}
+
 test.describe("Door/window with a control", () => {
     test("control chip follows the lock and cover state", async ({ page }) => {
         await setupPlan(page);
@@ -212,6 +219,25 @@ test.describe("Door/window with a control", () => {
         let { shape } = await doorInfo(page, DOOR, "overview");
         await page.mouse.click(shape.x, shape.y);
         await expect.poll(() => popupOpen(page)).toBe(true);
+        const liveDoorName = await page.evaluate((id) => {
+            const h = (window as any).__dw.base;
+            return h.formatEntityName(h.states[id], { type: "entity" }) || h.states[id]?.attributes?.friendly_name || id;
+        }, DOOR);
+        expect(await popupHeader(page)).toBe(liveDoorName);
+
+        // Device-prefixed friendly_name still yields to formatEntityName's own name
+        await page.evaluate((id) => {
+            const dw = (window as any).__dw;
+            const origFormat = dw.base.formatEntityName;
+            dw.base = {
+                ...dw.base,
+                formatEntityName: (stateObj: any, type: any) =>
+                    stateObj.entity_id === id && type?.type === "entity" ? "Dveře ložnice" : origFormat(stateObj, type),
+            };
+        }, DOOR);
+        await push(page, { [DOOR]: { attributes: { friendly_name: "Půda obývák Dveře ložnice" } } });
+        await expect.poll(() => popupHeader(page)).toBe("Dveře ložnice");
+
         const historyCalls = await page.evaluate(() => (window as any).__dw.ws.filter((m: any) => m.type === "history/history_during_period"));
         expect(historyCalls).toHaveLength(1);
         expect(historyCalls[0]).toMatchObject({ entity_ids: ["binary_sensor.rsc_door_entrance_contact"], minimal_response: true, no_attributes: true });
@@ -286,5 +312,33 @@ test.describe("Door/window with a control", () => {
 
         await setupPlan(page, fixture({ control_entity: LOCK }, [LOCK]));
         expect(await notOnDetail()).toBe(0);
+    });
+
+    test("state-icon-shp show_title uses entity's own name and respects configured title", async ({ page }) => {
+        const DEVICE_ENTITY = "sensor.backup_backup_manager_state";
+        await setupPlan(page, fixture({}, [
+            { entity: DEVICE_ENTITY, plan: { left: 150, top: 260, element: { type: "custom:state-icon-shp", show_title: true } } },
+            { entity: LOCK, plan: { left: 260, top: 260, element: { type: "custom:state-icon-shp", show_title: true, title: "Vlastní zámek" } } },
+        ]));
+
+        const stateIconTitle = (entityId: string) => page.evaluate((id) => {
+            const dw = (window as any).__dw;
+            const host = dw.el.shadowRoot.querySelector("scalable-house-plan-overview");
+            const room = dw.deepQuery(host.shadowRoot, "scalable-house-plan-room");
+            const wrapper = room.shadowRoot.querySelector(`.element-wrapper[data-unique-key="${id}"]`);
+            return wrapper?.querySelector("state-icon-shp")?.shadowRoot?.querySelector(".info-label.title")?.textContent?.trim() ?? null;
+        }, entityId);
+
+        const deviceEntityInfo = await page.evaluate((id) => {
+            const h = (window as any).__dw.base;
+            return {
+                formatted: h.formatEntityName(h.states[id], { type: "entity" }),
+                friendly: h.states[id]?.attributes?.friendly_name,
+            };
+        }, DEVICE_ENTITY);
+        expect(deviceEntityInfo.formatted).toBeTruthy();
+        expect(deviceEntityInfo.formatted).not.toBe(deviceEntityInfo.friendly);
+        expect(await stateIconTitle(DEVICE_ENTITY)).toBe(deviceEntityInfo.formatted);
+        expect(await stateIconTitle(LOCK)).toBe("Vlastní zámek");
     });
 });
