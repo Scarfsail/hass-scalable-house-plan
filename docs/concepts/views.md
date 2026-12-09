@@ -36,7 +36,7 @@ Tapping the badge in the room's header lists the room's entities as standard Hom
 
 ![The Utility room's entities on a phone](../assets/images/entities-phone.png){ .shot .shot--narrow }
 
-The entities are the ones listed in the room's `entities` plus every entity of its [area](rooms-and-areas.md). Entities that only appear inside a [group](../elements/group.md) or [badges](../elements/badges.md) element are listed when they belong to the area. The toggle at the top switches between:
+The entities are the ones listed in the room's `entities` plus the entities of its [area](rooms-and-areas.md#which-entities-belong-to-an-area). Entities that only appear inside a [group](../elements/group.md) or [badges](../elements/badges.md) element are listed when they belong to the area. The toggle at the top switches between:
 
 - **Not on detail** (the default): only entities that are neither placed on the plan nor shown in an [info box](../elements/info-box.md).
 - **All**: every entity of the room.

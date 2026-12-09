@@ -20,7 +20,7 @@ Every element position in the room is measured from the top-left corner of the o
 `area` takes a Home Assistant area ID (pick it in the editor). A room with an area:
 
 - shows the **area's name** instead of `name`, and the area's **icon** in the room detail header (without an area the icon is `mdi:home`),
-- gets **all the area's entities**: those assigned to the area directly and those whose device is in the area. They appear in the [entities view](views.md#entities-view) and feed the [info box](../elements/info-box.md) even when you never list them. The [dynamic colour](dynamic-colors.md) is the exception: it only follows the lights and motion sensors listed in the room.
+- gets **the area's entities** (see [which entities belong to an area](#which-entities-belong-to-an-area)). They appear in the [entities view](views.md#entities-view) and feed the [info box](../elements/info-box.md) even when you never list them. The [dynamic colour](dynamic-colors.md) is the exception: it only follows the lights and motion sensors listed in the room.
 
 ```yaml
 - name: Living room        # used only if the area has no name
@@ -32,6 +32,18 @@ Every element position in the room is measured from the top-left corner of the o
 ```
 
 `name` is still required: it identifies the room in the configuration and is the name shown when the area is missing.
+
+### Which entities belong to an area
+
+The same rule decides the entities view, the info box, the badge count and the area filter of the editor's entity pickers.
+
+- An entity with **its own area** belongs to that area only, whatever its device's area is.
+- An entity without its own area follows its **device's area**, but only if it is the device's **main entity**. A main entity has no name of its own and shows under the device's name; in Home Assistant it is the entity whose settings have "Main entity of the device" on.
+- A device with **no main entity** brings all its entities, so multisensors and integrations that name every entity keep showing everything.
+
+A smart plug in the area thus brings its switch, not its power, energy and voltage sensors. To bring one of those into the room, give that entity its own area in Home Assistant, or list it in the room's `entities`.
+
+The trade-off: on a device that has unnamed entities next to named or renamed ones, the named ones no longer come with the device's area. Give each of them its own area to include them.
 
 ## Listing entities
 
