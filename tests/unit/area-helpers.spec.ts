@@ -117,4 +117,69 @@ test.describe("getAreaEntities", () => {
 
         expect(getAreaEntities(hass, "a")).toEqual(["switch.plug"]);
     });
+
+    test("unnamed config entity is not a main entity", () => {
+        const hass = makeHass(
+            {
+                "update.bulb_firmware": { device_id: "bulb", entity_category: "config" },
+                "light.bulb": { device_id: "bulb", name: "Light" },
+            },
+            { bulb: "a" },
+        );
+
+        expect(getAreaEntities(hass, "a")).toEqual(["light.bulb"]);
+    });
+
+    test("unnamed hidden entity is not a main entity", () => {
+        const hass = makeHass(
+            {
+                "switch.relay": { device_id: "relay", hidden: true },
+                "light.relay": { device_id: "relay", name: "Light" },
+            },
+            { relay: "a" },
+        );
+
+        expect(getAreaEntities(hass, "a")).toEqual(["light.relay"]);
+    });
+
+    test("device with a main entity and an unnamed config entity brings only the main entity", () => {
+        const hass = makeHass(
+            {
+                "light.bulb": { device_id: "bulb" },
+                "update.bulb_firmware": { device_id: "bulb", entity_category: "config" },
+                "sensor.bulb_power": { device_id: "bulb", name: "Power" },
+            },
+            { bulb: "a" },
+        );
+
+        expect(getAreaEntities(hass, "a")).toEqual(["light.bulb"]);
+    });
+
+    test("hidden entity with own area A is excluded", () => {
+        const hass = makeHass({ "switch.hidden": { area_id: "a", hidden: true } }, {});
+
+        expect(getAreaEntities(hass, "a")).toEqual([]);
+    });
+
+    test("diagnostic entity with own area A is excluded", () => {
+        const hass = makeHass(
+            { "sensor.plug_signal": { device_id: "plug", area_id: "a", name: "Signal", entity_category: "diagnostic" } },
+            { plug: "a" },
+        );
+
+        expect(getAreaEntities(hass, "a")).toEqual([]);
+    });
+
+    test("device without a main entity leaves out its hidden and config entities", () => {
+        const hass = makeHass(
+            {
+                "light.relay": { device_id: "relay", name: "Light" },
+                "select.relay_power_on": { device_id: "relay", name: "Power-on behaviour", entity_category: "config" },
+                "switch.relay": { device_id: "relay", name: "Switch", hidden: true },
+            },
+            { relay: "a" },
+        );
+
+        expect(getAreaEntities(hass, "a")).toEqual(["light.relay"]);
+    });
 });
