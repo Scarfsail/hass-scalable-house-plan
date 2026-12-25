@@ -43,4 +43,4 @@ The entities are the ones listed in the room's `entities` plus the entities of i
 
 The badge counts the **Not on detail** entities; it turns grey at zero.
 
-With Helman, a device that [serves several areas](rooms-and-areas.md#devices-managed-by-helman), such as a circuit breaker, has a line under the tile of the one entity Helman lists for it, with the other areas: up to two names, then the number of the rest, e.g. "also Bathroom, Hall + 2 more".
+With Helman, a device that [serves several areas](rooms-and-areas.md#devices-managed-by-helman), such as a circuit breaker, has a line in the tile of the one entity Helman lists for it, with the other areas: up to two names, then the number of the rest, e.g. "also Bathroom, Hall + 2 more".

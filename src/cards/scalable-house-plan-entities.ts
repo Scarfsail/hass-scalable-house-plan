@@ -7,6 +7,13 @@ import { getElementTypeForEntity, mergeElementProperties, getRoomName, getAlsoSe
 import { getHelmanEntityAreas } from "../utils/helman";
 import { getLocalizeFunction, type LocalizeFunction } from "../localize";
 
+/** Added to Home Assistant's tile of a shared device: room for the line under the state, see .also-serves */
+const sharedTileStyles = css`
+    ha-tile-info {
+        padding-bottom: 20px;
+    }
+`;
+
 /**
  * Room entities view component
  * Displays all entities from a room as standard HA cards in a responsive grid
@@ -42,6 +49,15 @@ export class ScalableHousePlanEntities extends LitElement {
         if (changedProperties.has('room')) {
             this._cardElements.clear();
             this._initializeCollapsedCategories();
+        }
+
+        // The tiles draw their own shadow root, so it exists only once they are rendered
+        for (const tile of this.renderRoot.querySelectorAll('.shared > hui-tile-card')) {
+            const root = tile.shadowRoot!;
+            const sheet = sharedTileStyles.styleSheet!;
+            if (!root.adoptedStyleSheets.includes(sheet)) {
+                root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+            }
         }
     }
 
@@ -146,8 +162,9 @@ export class ScalableHousePlanEntities extends LitElement {
                 min-height: 60px;
             }
 
-            /* The tile fills the height left by the line under it */
+            /* The card fills the height left by the line under it */
             .entity-card.shared {
+                position: relative;
                 display: flex;
                 flex-direction: column;
             }
@@ -156,11 +173,27 @@ export class ScalableHousePlanEntities extends LitElement {
                 flex: 1 0 60px;
             }
 
-            /* Aligned with the tile's text */
             .also-serves {
-                padding: 4px 10px 0 56px;
+                padding: 0 10px 0 56px;
                 font-size: 12px;
-                color: var(--secondary-text-color);
+                line-height: 20px;
+                color: var(--primary-color);
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+
+            /* A tile holds the line inside its frame, as a third line of its text */
+            .entity-card.shared > hui-tile-card:first-child {
+                flex-basis: 80px;
+            }
+
+            hui-tile-card + .also-serves {
+                position: absolute;
+                top: calc(50% + 8px);
+                left: 0;
+                right: 0;
+                pointer-events: none;
             }
 
             .category-section {

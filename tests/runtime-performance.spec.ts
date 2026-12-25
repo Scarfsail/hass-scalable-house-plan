@@ -814,7 +814,23 @@ test.describe("Scalable House Plan - Helman areas", () => {
         await loadHelman(page, { [AREA_A]: [LIGHT, CLIMATE], [AREA_B]: [LIGHT] });
 
         await expect(tiles(page)).toHaveCount(2);
-        await expect(page.locator("scalable-house-plan-entities .also-serves")).toHaveText([`také ${AREA_B}`]);
+        const line = page.locator("scalable-house-plan-entities .also-serves");
+        await expect(line).toHaveText([`také ${AREA_B}`]);
+
+        // Inside the tile's frame, below its state, in the primary color
+        const tile = page.locator("scalable-house-plan-entities .shared");
+        const [lineBox, frameBox, stateBox] = await Promise.all(
+            [line, tile.locator("ha-card"), tile.locator("state-display")].map(async (l) => (await l.boundingBox())!));
+        expect(lineBox.y).toBeGreaterThanOrEqual(stateBox.y + stateBox.height - 1);
+        expect(lineBox.y + lineBox.height).toBeLessThan(frameBox.y + frameBox.height);
+        const [color, primary] = await line.evaluate((el) => {
+            const probe = el.parentElement!.appendChild(document.createElement("span"));
+            probe.style.color = "var(--primary-color)";
+            const colors = [getComputedStyle(el).color, getComputedStyle(probe).color];
+            probe.remove();
+            return colors;
+        });
+        expect(color).toBe(primary);
     });
 
     test("rooms with the same name keep their own entities", async ({ page }) => {
