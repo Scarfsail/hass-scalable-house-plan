@@ -1,13 +1,11 @@
 # End-to-end tests (Playwright)
 
-These tests drive a real, locally running Home Assistant instance that has this
-custom frontend integration installed, and exercise the `scalable-house-plan`
-card editor.
+These tests exercise the `scalable-house-plan` card editor on a running Home Assistant development instance with this custom frontend integration installed.
 
 ## Setup
 
-1. Make sure Home Assistant is running locally (default `http://localhost:8123/`).
-2. Copy `.env.example` to `.env` and fill in admin credentials:
+1. Choose a development instance. Test setup resets the test dashboard, so keep the tests off production.
+2. Copy `.env.example` to `.env`, set `HASS_URL` to the development instance and fill in its admin credentials. The example uses the localhost default. An exported `HASS_URL` overrides the file.
 
    ```
    HASS_URL=http://localhost:8123/

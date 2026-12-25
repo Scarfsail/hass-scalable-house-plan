@@ -16,7 +16,7 @@
 - `npm run typecheck`: type-checks the card (`tsconfig.json`) and the tests, scripts and Playwright config (`tsconfig.test.json`). CI runs it on every pull request and every push to `main`.
 - `npm run test:unit`: runs the offline Playwright unit tests (`tests/unit/*.spec.ts`) without Home Assistant or a browser. CI runs it on every pull request and every push to `main`.
 - `npm run build-prod`: builds the released bundle, `dist/scalable-house-plan-prod.js`. CI runs it too, and the release from `main` waits for all three.
-- `npm test`: the full Playwright suite (including `unit` and E2E). E2E specs drive a running local Home Assistant and need `.env` (see `tests/README.md`), so CI does not run them: run it before handing over a change.
+- `npm test`: the full Playwright suite (including `unit` and E2E). E2E specs use the development instance selected by `HASS_URL` and credentials in `.env` (see `tests/README.md`). Setup resets a test dashboard. Verify the target before running the suite locally. CI skips E2E, so run it before handing over a change.
 - `npm run docs:screenshots`: regenerates the manual's screenshots in `docs/assets/images/` from `docs/demo/` (same Home Assistant and `.env`).
 
 ## Keep the documentation in step with the code
