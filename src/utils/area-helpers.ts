@@ -1,5 +1,7 @@
 import type { HomeAssistant } from "../../types/ha";
 import type { Room } from "../cards/types";
+import type { LocalizeFunction } from "../localize";
+import { getHelmanAreaEntities } from "./helman";
 
 /**
  * Get display name for an area by its area_id
@@ -28,6 +30,8 @@ export function getAreaIcon(hass: HomeAssistant, areaId: string): string | null 
  * An entity with its own area belongs to that area only. An entity without one
  * belongs to its device's area if it is a main entity of the device (no name of
  * its own) or if the device has no main entity at all.
+ * The entities of Helman devices that serve the area are added to these; the
+ * rules above don't apply to them.
  * @param hass - HomeAssistant instance
  * @param areaId - Area registry ID
  * @returns Array of entity IDs
@@ -71,7 +75,36 @@ export function getAreaEntities(hass: HomeAssistant, areaId: string): string[] {
         }
     }
 
-    return entityIds;
+    return [...new Set([...entityIds, ...getHelmanAreaEntities(areaId)])];
+}
+
+/**
+ * Get the text naming the other areas a shared device serves: up to two names,
+ * then the number of the rest
+ * @param hass - HomeAssistant instance
+ * @param areaIds - All areas the device serves
+ * @param roomAreaId - Area of the room the text is shown in, left out of the names
+ * @param localize - Localize function
+ * @returns Text or undefined if the device doesn't serve several areas
+ */
+export function getAlsoServesText(
+    hass: HomeAssistant,
+    areaIds: string[],
+    roomAreaId: string | undefined,
+    localize: LocalizeFunction
+): string | undefined {
+    if (areaIds.length < 2) {
+        return undefined;
+    }
+
+    const names = areaIds
+        .filter((areaId) => areaId !== roomAreaId)
+        .map((areaId) => getAreaName(hass, areaId) ?? areaId)
+        .sort((a, b) => a.localeCompare(b));
+
+    return localize(names.length > 2 ? 'entities.also_serves_more' : 'entities.also_serves')
+        .replace('{count}', (names.length - 2).toString())
+        .replace('{areas}', () => names.slice(0, 2).join(', '));
 }
 
 /**

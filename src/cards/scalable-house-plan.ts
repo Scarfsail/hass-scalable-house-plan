@@ -8,7 +8,7 @@ import "./scalable-house-plan-detail";
 import "./scalable-house-plan-entities";
 import { cleanupDragControllers } from "../components/element-renderer-shp";
 import { getReadabilityModeCssVars } from "../utils/plan-styles";
-import { HELMAN_ENTITY_DETAIL_TAG, loadHelmanEntityIds } from "../utils/helman";
+import { HELMAN_ENTITY_DETAIL_TAG, loadHelmanAreas, loadHelmanEntityIds } from "../utils/helman";
 import { watchHassRestart } from "../utils/restart-reload";
 import "../components/door-window-detail-shp";
 import type {
@@ -91,8 +91,9 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     @state() private _helmanEntityId?: string;  // Entity whose Helman device detail is open
     @state() private _doorWindowDetail?: { entityId: string; controlEntityId?: string };  // Door/window whose popup is open
 
-    // Performance optimization: Cache entity IDs per room to avoid expensive lookups
-    private _roomEntityCache: Map<string, RoomEntityCache> = new Map();
+    // Performance optimization: Cache entity IDs per room to avoid expensive lookups.
+    // Replaced, never mutated, so that the views notice. Keyed by the room object: names may repeat.
+    @state() private _roomEntityCache: Map<Room, RoomEntityCache> = new Map();
 
     // Element renderer caches (shared across all views and rooms)
     private _houseCache: HouseCache = new HouseCache();
@@ -209,6 +210,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         watchHassRestart(hass, () => !this.isConnected || this._editorMode || this.preview || this._isEditMode());
         if (!this._incomingHass) {
             loadHelmanEntityIds(hass).then((ids) => this._helmanEntityIds = ids);
+            loadHelmanAreas(hass).then(() => this._computeRoomEntityCaches());
         }
         this._incomingHass = hass;
 
@@ -310,12 +312,12 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
 
     /**
      * Compute and cache entity IDs for all rooms
-     * This expensive operation runs once when config changes, not on every render
+     * This expensive operation runs when the config, the registry or Helman's areas change, not on every render
      */
     private _computeRoomEntityCaches(): void {
         if (!this.config || !this._hass) return;
 
-        this._roomEntityCache.clear();
+        const cache = new Map<Room, RoomEntityCache>();
 
         for (const room of this.config.rooms) {
             // Get area entities once for this room (expensive call)
@@ -333,7 +335,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
             } = analyzeRoomEntities(this._hass, room, areaEntityIds);
 
             // Store in cache
-            this._roomEntityCache.set(room.name, {
+            cache.set(room, {
                 allEntityIds,
                 areaEntityIds,
                 motionSensorIds,
@@ -342,6 +344,8 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
                 occupancySensorIds
             });
         }
+
+        this._roomEntityCache = cache;
     }
 
     public getLayoutOptions() {
@@ -383,6 +387,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
                 <scalable-house-plan-entities
                     .hass=${this._hass}
                     .room=${room}
+                    .roomEntityCache=${this._roomEntityCache}
                     .onBack=${() => this._closeEntitiesView()}
                 ></scalable-house-plan-entities>
                 ${doorWindowDetailHtml}

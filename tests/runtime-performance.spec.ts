@@ -728,7 +728,7 @@ test.describe("Scalable House Plan - hass coalescing", () => {
                 el.__cacheRuns++;
                 return orig.call(this);
             };
-            el.__cacheBefore = el._roomEntityCache.get("Obývák");
+            el.__cacheBefore = el._roomEntityCache.get(el.config.rooms[0]);
         });
         await idle(page);
         await pushSeq(page, 1);
@@ -739,9 +739,94 @@ test.describe("Scalable House Plan - hass coalescing", () => {
         await settle(page);
         const recomputed = await page.evaluate(() => {
             const el = (window as any).__shp.el;
-            return { runs: el.__cacheRuns, replaced: el._roomEntityCache.get("Obývák") !== el.__cacheBefore };
+            return { runs: el.__cacheRuns, replaced: el._roomEntityCache.get(el.config.rooms[0]) !== el.__cacheBefore };
         });
         expect(recomputed).toEqual({ runs: 1, replaced: true });
+    });
+});
+
+test.describe("Scalable House Plan - Helman areas", () => {
+    // Areas unknown to Home Assistant: everything in them comes from the faked Helman.
+    const AREA_A = "shp_area_a";
+    const AREA_B = "shp_area_b";
+    const [roomA, roomB] = FIXTURE_CARD.rooms;
+    // Same name on purpose: the rooms must keep their own entities.
+    const ROOMS = [
+        {
+            ...roomA,
+            name: "Nová místnost",
+            area: AREA_A,
+            entities: [MOTION, { entity: "", plan: { left: 50, top: 50, element: { type: "custom:info-box-shp" } } }],
+        },
+        { ...roomB, name: "Nová místnost", area: AREA_B, entities: [] },
+    ];
+
+    const badge = (page: Page) => page.locator("scalable-house-plan-detail .entity-badge");
+    const tiles = (page: Page) => page.locator("scalable-house-plan-entities .entity-card");
+
+    /** Open the plan without Helman; `loadHelman` brings a fake one. */
+    async function setupHelmanPlan(page: Page): Promise<void> {
+        // Helman's real bundle registers the same tag
+        await page.route("**/helman_frontend/**", (route) => route.abort());
+        await setupPlan(page, { rooms: ROOMS });
+    }
+
+    /**
+     * Load a fake Helman, which answers the area lookup the card has been waiting for,
+     * and check that no new hass was involved. Defined in the open page, as HA replaces
+     * `customElements` while it starts.
+     */
+    async function loadHelman(page: Page, areas: Record<string, string[]>): Promise<void> {
+        const before = await publishCount(page);
+        await page.evaluate((entries) => {
+            customElements.define("helman-entity-detail", class extends HTMLElement {
+                static entityIds = async () => new Set();
+                static entityIdsByArea = async () => new Map(entries);
+            });
+        }, Object.entries(areas));
+        await settle(page);
+        expect(await publishCount(page)).toBe(before);
+    }
+
+    test("the badge and a drawn info box take over a device loaded later", async ({ page }) => {
+        await setupHelmanPlan(page);
+        await openDetail(page);
+        const infoBox = page.locator("scalable-house-plan-detail info-box-shp");
+        await expect(infoBox.locator("motion-sensor-shp")).toHaveCount(1);
+        await expect(infoBox.locator("climate-shp")).toHaveCount(0);
+        await expect(badge(page)).toHaveText("0");
+
+        await loadHelman(page, { [AREA_A]: [CLIMATE] });
+
+        await expect(infoBox.locator("climate-shp")).toHaveCount(1);
+        await expect(infoBox.locator("motion-sensor-shp")).toHaveCount(1);
+        await expect(badge(page)).toHaveText("1");
+    });
+
+    test("the open entities view takes over a device loaded later and names its other area", async ({ page }) => {
+        await setupHelmanPlan(page);
+        await openDetail(page);
+        await page.evaluate(() => (window as any).__shp.el._openEntitiesView());
+        await settle(page);
+        await expect(page.locator("scalable-house-plan-entities .header")).toBeVisible();
+        await expect(tiles(page)).toHaveCount(0);
+
+        await loadHelman(page, { [AREA_A]: [LIGHT, CLIMATE], [AREA_B]: [LIGHT] });
+
+        await expect(tiles(page)).toHaveCount(2);
+        await expect(page.locator("scalable-house-plan-entities .also-serves")).toHaveText([`také ${AREA_B}`]);
+    });
+
+    test("rooms with the same name keep their own entities", async ({ page }) => {
+        await setupHelmanPlan(page);
+        await loadHelman(page, { [AREA_A]: [CLIMATE], [AREA_B]: [LIGHT, OTHER_LIGHT] });
+
+        for (const [index, count] of [[0, 1], [1, 2]]) {
+            await page.evaluate((i) => (window as any).__shp.el._openRoomDetail(i), index);
+            await expect(badge(page)).toHaveText(String(count));
+            await page.evaluate(() => (window as any).__shp.el._openEntitiesView());
+            await expect(tiles(page)).toHaveCount(count);
+        }
     });
 });
 

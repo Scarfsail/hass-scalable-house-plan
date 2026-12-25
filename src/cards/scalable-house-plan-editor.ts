@@ -5,6 +5,7 @@ import type { Room, EntityConfig, PositionScalingMode } from "./types";
 import type { ScalableHousePlanConfig } from "./scalable-house-plan";
 import { sharedStyles } from "./editor-components/shared-styles";
 import { loadHaEntityPicker } from "../utils/load-ha-elements";
+import { loadHelmanAreas } from "../utils/helman";
 import { generateElementKey } from "../components/element-renderer-shp";
 import { getLocalizeFunction, type LocalizeFunction } from "../localize";
 import "./editor-components/editor-rooms-shp";
@@ -66,6 +67,14 @@ export class ScalableHousePlanEditor extends LitElement implements LovelaceCardE
         window.removeEventListener('scalable-house-plan-boundary-point-selected', this._handleBoundaryPointSelected as EventListener);
         // Clean up keyboard listener
         document.removeEventListener('keydown', this._handleKeyboardArrow);
+    }
+
+    willUpdate(changedProperties: Map<string | number | symbol, unknown>) {
+        super.willUpdate(changedProperties);
+        // First hass: load Helman's areas for the entity pickers
+        if (changedProperties.has('hass') && !changedProperties.get('hass')) {
+            loadHelmanAreas(this.hass);
+        }
     }
 
     static styles = [
