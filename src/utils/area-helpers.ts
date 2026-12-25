@@ -23,6 +23,8 @@ export function getAreaIcon(hass: HomeAssistant, areaId: string): string | null 
 
 /**
  * Get all entity IDs for a given area
+ * Hidden entities and entities with an entity category (config, diagnostic) are
+ * ignored: never returned, and never a device's main entity.
  * An entity with its own area belongs to that area only. An entity without one
  * belongs to its device's area if it is a main entity of the device (no name of
  * its own) or if the device has no main entity at all.
@@ -38,6 +40,9 @@ export function getAreaEntities(hass: HomeAssistant, areaId: string): string[] {
     // Devices with at least one main entity (unnamed, shown under the device's name)
     const devicesWithMain = new Set<string>();
     for (const entityEntry of Object.values(hass.entities)) {
+        if (entityEntry.hidden || entityEntry.entity_category) {
+            continue;
+        }
         if (entityEntry.device_id && !entityEntry.name) {
             devicesWithMain.add(entityEntry.device_id);
         }
@@ -46,6 +51,10 @@ export function getAreaEntities(hass: HomeAssistant, areaId: string): string[] {
     const entityIds: string[] = [];
 
     for (const [entityId, entityEntry] of Object.entries(hass.entities)) {
+        if (entityEntry.hidden || entityEntry.entity_category) {
+            continue;
+        }
+
         // Own area assignment wins over the device's area
         if (entityEntry.area_id) {
             if (entityEntry.area_id === areaId) {

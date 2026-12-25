@@ -40,6 +40,7 @@ The same rule decides the entities view, the info box, the badge count and the a
 - An entity with **its own area** belongs to that area only, whatever its device's area is.
 - An entity without its own area follows its **device's area**, but only if it is the device's **main entity**. A main entity has no name of its own and shows under the device's name; in Home Assistant it is the entity whose settings have "Main entity of the device" on.
 - A device with **no main entity** brings all its entities, so multisensors and integrations that name every entity keep showing everything.
+- **Hidden** entities and **configuration or diagnostic** entities (firmware updates, identify buttons, settings) never come from an area, whether through their own area or their device's, and they never count as a device's main entity. List one in the room's `entities` to include it. If that leaves a device without a main entity, for example a smart plug whose switch is hidden, it falls back to bringing all its other visible entities.
 
 A smart plug in the area thus brings its switch, not its power, energy and voltage sensors. To bring one of those into the room, give that entity its own area in Home Assistant, or list it in the room's `entities`.
 

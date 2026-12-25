@@ -21,6 +21,8 @@ export interface EntityRegistryDisplayEntry {
   area_id?: string;
   /** The entity's own name; HA omits it for a device's main entity. */
   name?: string;
+  hidden?: boolean;
+  entity_category?: "config" | "diagnostic";
 }
 
 /** `data/device/device_registry.ts`. */
