@@ -23,7 +23,7 @@ export class ScalableHousePlanDetail extends LitElement {
     @property({ attribute: false }) public config?: ScalableHousePlanConfig;
     @property({ attribute: false }) public onBack?: () => void;
     @property({ attribute: false }) public onShowEntities?: () => void;
-    @property({ attribute: false }) public roomEntityCache?: Map<string, RoomEntityCache>;
+    @property({ attribute: false }) public roomEntityCache?: Map<Room, RoomEntityCache>;
     @property({ attribute: false }) public houseCache!: HouseCache;
     @property({ type: Boolean }) public editorMode = false;
     @property({ attribute: false }) public selectedElementKey?: string | null;
@@ -156,7 +156,7 @@ export class ScalableHousePlanDetail extends LitElement {
         }
 
         // Use cached area entity IDs from parent (avoid live scan)
-        const areaEntityIds = this.roomEntityCache?.get(this.room.name)?.areaEntityIds
+        const areaEntityIds = this.roomEntityCache?.get(this.room)?.areaEntityIds
             ?? (this.room.area ? getAreaEntities(this.hass, this.room.area) : []);
         
         // Use shared utility function to get count
@@ -225,7 +225,7 @@ export class ScalableHousePlanDetail extends LitElement {
                 .scale=${scale}
                 .createCardElement=${this._createCardElement}
                 .elementCards=${this._elementCards}
-                .cachedEntityIds=${this.roomEntityCache?.get(this.room.name)}
+                .cachedEntityIds=${this.roomEntityCache?.get(this.room)}
                 .houseCache=${this.houseCache}
                 .editorMode=${this.editorMode}
                 .selectedElementKey=${this.selectedElementKey}

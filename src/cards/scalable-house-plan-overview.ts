@@ -15,7 +15,7 @@ export class ScalableHousePlanOverview extends LitElement {
     @property({ attribute: false }) public hass?: HomeAssistant;
     @property({ attribute: false }) public config?: ScalableHousePlanConfig;
     @property({ attribute: false }) public onRoomClick?: (room: Room, index: number) => void;
-    @property({ attribute: false }) public roomEntityCache?: Map<string, RoomEntityCache>;
+    @property({ attribute: false }) public roomEntityCache?: Map<Room, RoomEntityCache>;
     @property({ attribute: false }) public houseCache!: HouseCache;
     @property({ type: Boolean }) public editorMode = false;
     @property({ attribute: false }) public selectedElementKey?: string | null;
@@ -151,7 +151,7 @@ export class ScalableHousePlanOverview extends LitElement {
                 .houseCache=${this.houseCache}
                 .showRoomBackgrounds=${this.config!.show_room_backgrounds}
                 .onClick=${this._getRoomClickHandler(room, index)}
-                .cachedEntityIds=${this.roomEntityCache?.get(room.name)}
+                .cachedEntityIds=${this.roomEntityCache?.get(room)}
                 .editorMode=${this.editorMode}
                 .selectedElementKey=${this.selectedElementKey}
                 .roomIndex=${index}

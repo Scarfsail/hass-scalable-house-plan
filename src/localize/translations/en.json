@@ -13,7 +13,9 @@
   },
   "entities": {
     "show_all": "All",
-    "show_not_on_detail": "Not on detail"
+    "show_not_on_detail": "Not on detail",
+    "also_serves": "also {areas}",
+    "also_serves_more": "also {areas} + {count} more"
   },
   "climate": {
     "self_cleaning": "Cleaning"

@@ -99,8 +99,11 @@ function installWillowLane(demo: any) {
     };
     const wrapCallWS = (callWS: any) => {
         if (callWS.__willowLane) return callWS;
-        const wrapped = (msg: any) =>
-            msg.type in stubbedWS ? Promise.resolve(stubbedWS[msg.type]) : callWS(msg);
+        const wrapped = (msg: any) => {
+            // The real Helman would answer with its own devices and areas
+            if (msg.type.startsWith("helman/")) return Promise.reject(new Error("Not available in Willow Lane"));
+            return msg.type in stubbedWS ? Promise.resolve(stubbedWS[msg.type]) : callWS(msg);
+        };
         wrapped.__willowLane = true;
         return wrapped;
     };

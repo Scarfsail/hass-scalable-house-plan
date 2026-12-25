@@ -1,8 +1,10 @@
 import { LitElement, html, css } from "lit-element";
+import { nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import type { HomeAssistant } from "../../types/ha";
-import type { Room, EntityConfig } from "./types";
-import { getElementTypeForEntity, mergeElementProperties, getRoomName, getAreaEntities, getRoomIcon, groupEntitiesByCategory, getSortedCategories, EntityCategory, CATEGORY_DEFINITIONS, getRoomEntities } from "../utils";
+import type { Room, EntityConfig, RoomEntityCache } from "./types";
+import { getElementTypeForEntity, mergeElementProperties, getRoomName, getAlsoServesText, getRoomIcon, groupEntitiesByCategory, getSortedCategories, EntityCategory, CATEGORY_DEFINITIONS, getRoomEntities } from "../utils";
+import { getHelmanEntityAreas } from "../utils/helman";
 import { getLocalizeFunction, type LocalizeFunction } from "../localize";
 
 /**
@@ -13,16 +15,14 @@ import { getLocalizeFunction, type LocalizeFunction } from "../localize";
 export class ScalableHousePlanEntities extends LitElement {
     @property({ attribute: false }) public hass?: HomeAssistant;
     @property({ attribute: false }) public room?: Room;
+    @property({ attribute: false }) public roomEntityCache?: Map<Room, RoomEntityCache>;
     @property({ attribute: false }) public onBack?: () => void;
 
     @state() private _showAllEntities: boolean = false; // Default to showing only entities not on detail
 
     // Cache for card elements (key: entity_id, value: card element)
     private _cardElements: Map<string, any> = new Map();
-    
-    // Cache for area entities (fetched once per room change)
-    @state() private _areaEntityIds: string[] = [];
-    
+
     // Track collapsed state of categories (all expanded by default)
     @state() private _collapsedCategories: Set<EntityCategory> = new Set();
 
@@ -38,10 +38,9 @@ export class ScalableHousePlanEntities extends LitElement {
     updated(changedProperties: Map<string, any>) {
         super.updated(changedProperties);
         
-        // Clear cache and fetch area entities when room changes
+        // Clear cache when room changes
         if (changedProperties.has('room')) {
             this._cardElements.clear();
-            this._fetchAreaEntities();
             this._initializeCollapsedCategories();
         }
     }
@@ -57,19 +56,6 @@ export class ScalableHousePlanEntities extends LitElement {
                 this._collapsedCategories.add(categoryDef.key);
             }
         });
-    }
-
-    /**
-     * Fetch area entities once when room changes
-     * Cached in _areaEntityIds state property
-     */
-    private _fetchAreaEntities() {
-        if (!this.room || !this.hass || !this.room.area) {
-            this._areaEntityIds = [];
-            return;
-        }
-        
-        this._areaEntityIds = getAreaEntities(this.hass, this.room.area);
     }
 
     static get styles() {
@@ -158,6 +144,23 @@ export class ScalableHousePlanEntities extends LitElement {
 
             .entity-card {
                 min-height: 60px;
+            }
+
+            /* The tile fills the height left by the line under it */
+            .entity-card.shared {
+                display: flex;
+                flex-direction: column;
+            }
+
+            .entity-card.shared > :first-child {
+                flex: 1 0 60px;
+            }
+
+            /* Aligned with the tile's text */
+            .also-serves {
+                padding: 4px 10px 0 56px;
+                font-size: 12px;
+                color: var(--secondary-text-color);
             }
 
             .category-section {
@@ -278,7 +281,7 @@ export class ScalableHousePlanEntities extends LitElement {
         const allEntityConfigs = getRoomEntities(
             this.hass, 
             this.room, 
-            this._areaEntityIds, 
+            this.roomEntityCache?.get(this.room)?.areaEntityIds,
             this._showAllEntities
         );
 
@@ -396,9 +399,12 @@ export class ScalableHousePlanEntities extends LitElement {
             cardElement.hass = this.hass;
         }
 
+        const alsoServes = getAlsoServesText(this.hass!, getHelmanEntityAreas(entityId), this.room!.area, this.localize);
+
         return html`
-            <div class="entity-card">
+            <div class="entity-card ${alsoServes ? 'shared' : ''}">
                 ${cardElement}
+                ${alsoServes ? html`<div class="also-serves">${alsoServes}</div>` : nothing}
             </div>
         `;
     }

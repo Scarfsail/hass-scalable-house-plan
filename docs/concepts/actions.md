@@ -47,3 +47,5 @@ On the overview, a tap opens the room, not the element. To make the elements of 
 ## With Helman
 
 When [Helman](https://github.com/Scarfsail/hass-helman) is installed, every more-info the card would open for an entity of a Helman-managed device (a tap on an element, the climate menu, an info box row) opens Helman's device detail instead, with its power, energy, schedule and controls. Entities Helman doesn't manage still open Home Assistant's more-info. The door/window popup is the exception: its links always open Home Assistant's more-info, with a separate link to Helman's detail.
+
+Helman also adds its devices to every room they serve, see [devices managed by Helman](rooms-and-areas.md#devices-managed-by-helman).

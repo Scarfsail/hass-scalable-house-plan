@@ -1,5 +1,5 @@
 import { html, css, nothing } from "lit"
-import { customElement } from "lit/decorators.js";
+import { customElement, property } from "lit/decorators.js";
 import { ElementBase, ElementBaseConfig } from "./base";
 import type { HassEntity } from "home-assistant-js-websocket";
 import type { InfoBoxTypeConfig } from "../cards/types";
@@ -52,6 +52,9 @@ export class InfoBoxElement extends ElementBase<InfoBoxElementConfig> {
     private _elementCache = new Map<string, any>();
     // Home Assistant card creator function
     private _createCardElement: CreateCardElement | null = null;
+
+    // All entity IDs in the room, updated by the renderer (the config only has those known when the card was created)
+    @property({ attribute: false }) public roomEntities?: string[];
 
     static override styles = css`
         :host {
@@ -302,7 +305,7 @@ export class InfoBoxElement extends ElementBase<InfoBoxElementConfig> {
         const items: InfoBoxItem[] = [];
 
         // Process each entity in the room
-        for (const entityId of this._config.room_entities) {
+        for (const entityId of this.roomEntities ?? this._config.room_entities) {
             const entity = this.hass.states[entityId];
             if (!entity) continue;
             

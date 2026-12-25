@@ -515,6 +515,11 @@ function prepareElementCard(
             card.createCardElement = createCardElement;
             card.elementCards = elementCards;
         }
+
+        // The cached info box keeps its first config, so pass it the current room entities
+        if (elementConfig.type === 'custom:info-box-shp') {
+            card.roomEntities = elementConfig.room_entities;
+        }
     }
     
     return card;

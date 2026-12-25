@@ -46,6 +46,12 @@ A smart plug in the area thus brings its switch, not its power, energy and volta
 
 The trade-off: on a device that has unnamed entities next to named or renamed ones, the named ones no longer come with the device's area. Give each of them its own area to include them.
 
+#### Devices managed by Helman
+
+Home Assistant allows one area per device, but a circuit breaker often feeds several rooms. [Helman](https://github.com/Scarfsail/hass-helman) knows every area its devices serve, so when it is installed (in a version that offers this lookup), an area also gets one entity of each Helman device that serves it: its switch if it has one. A device that serves several areas is in every one of those rooms, and its tile in the [entities view](views.md#entities-view) names the others.
+
+These entities come on top of the ones above, and the rules for hidden, configuration, diagnostic and main entities don't apply to them. The areas are read once when the page loads: refresh the page after changing them in Helman.
+
 ## Listing entities
 
 Each entry in `entities` is either an entity ID or an object:

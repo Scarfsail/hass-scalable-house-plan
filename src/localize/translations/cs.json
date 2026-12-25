@@ -13,7 +13,9 @@
   },
   "entities": {
     "show_all": "Vše",
-    "show_not_on_detail": "Nejsou na detailu"
+    "show_not_on_detail": "Nejsou na detailu",
+    "also_serves": "také {areas}",
+    "also_serves_more": "také {areas} a další ({count})"
   },
   "climate": {
     "self_cleaning": "Čištění"
