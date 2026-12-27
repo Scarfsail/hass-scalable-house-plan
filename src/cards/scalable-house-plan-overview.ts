@@ -1,10 +1,15 @@
 import { LitElement, html, svg, css } from "lit-element";
+import { nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import type { HomeAssistant } from "../../types/ha";
 import type { Room, RoomEntityCache } from "./types";
 import type { ScalableHousePlanConfig, HouseCache } from "./scalable-house-plan";
 import { CreateCardElement, getCreateCardElement, applyScaleLimits, hasViewportChanged, PinchZoomController } from "../utils";
+import type { ElectricityModel } from "../utils/electricity";
 import "../components/scalable-house-plan-room";
+import "../components/electricity-layer-shp";
+
+const NARROW_CARD_PX = 600;
 
 /**
  * Overview view component
@@ -19,6 +24,8 @@ export class ScalableHousePlanOverview extends LitElement {
     @property({ attribute: false }) public houseCache!: HouseCache;
     @property({ type: Boolean }) public editorMode = false;
     @property({ attribute: false }) public selectedElementKey?: string | null;
+    @property({ attribute: false }) public electricity?: ElectricityModel;  // Set while the electricity view is open
+    @property({ attribute: false }) public electricityLimits!: number[];
 
     @state() private _createCardElement: CreateCardElement = null;
     // Cache for element cards across all rooms (key: entity_id, value: card element)
@@ -30,6 +37,7 @@ export class ScalableHousePlanOverview extends LitElement {
     private _lastScaleY = 1.0;
     private _lastVisibleW = 0;
     private _lastVisibleH = 0;
+    private _isNarrow = false;
     private _roomClickHandlers = new WeakMap<Room, () => void>();
 
     static get styles() {
@@ -82,6 +90,7 @@ export class ScalableHousePlanOverview extends LitElement {
         this._lastScaleY = scale.scaleY;
         this._lastVisibleW = visibleWidth;
         this._lastVisibleH = visibleHeight;
+        this._isNarrow = fitIntoWidth < NARROW_CARD_PX;
     }
 
     updated() {
@@ -127,6 +136,7 @@ export class ScalableHousePlanOverview extends LitElement {
             <div id="overview-viewport" style="overflow:hidden; width:${this._lastVisibleW}px; height:${this._lastVisibleH}px">
                 <div id="overview-content" style="transform: ${transformStyle}; transform-origin: 0px 0px; width:${this.config.image_width}px; height:${this.config.image_height}px; position: relative;">
                     <img src="${this.config.image}" style="width: ${this.config.image_width}px; height: ${this.config.image_height}px; display: block;" />
+                    ${this.electricity ? this._renderElectricityLayer(this.electricity) : nothing}
                     ${rooms}
                 </div>
             </div>
@@ -134,12 +144,12 @@ export class ScalableHousePlanOverview extends LitElement {
     }
 
     /**
-     * Render all rooms using room components
+     * Render all rooms using room components; in the electricity view only the dashboard rooms
      */
     private _renderRooms(scale: { scaleX: number; scaleY: number }) {
         if (!this.config || !this.hass) return html``;
 
-        return (this.config.rooms || []).map((room: Room, index: number) => html`
+        return (this.config.rooms || []).map((room: Room, index: number) => this.electricity && !room.show_as_dashboard ? nothing : html`
             <scalable-house-plan-room
                 .mode=${'overview'}
                 .room=${room}
@@ -158,6 +168,21 @@ export class ScalableHousePlanOverview extends LitElement {
                 .viewId=${'main-card'}
             ></scalable-house-plan-room>
         `);
+    }
+
+    private _renderElectricityLayer(electricity: ElectricityModel) {
+        return html`
+            <electricity-layer-shp
+                .planRooms=${this.config!.rooms}
+                .electricity=${electricity.rooms}
+                .limits=${this.electricityLimits}
+                .size=${{ width: this.config!.image_width, height: this.config!.image_height }}
+                .scale=${{ scaleX: this._lastScaleX, scaleY: this._lastScaleY }}
+                .narrow=${this._isNarrow}
+                .editorMode=${this.editorMode}
+                .onRoomClick=${this.onRoomClick}
+            ></electricity-layer-shp>
+        `;
     }
 
     private _getRoomClickHandler(room: Room, index: number): () => void {

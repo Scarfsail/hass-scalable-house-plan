@@ -46,6 +46,11 @@
     "control_cover": "Ovládání",
     "power_energy": "Výkon a energie"
   },
+  "electricity": {
+    "normal_plan": "Běžný půdorys",
+    "electricity_view": "Pohled na elektřinu",
+    "shared": "Společné pro více místností"
+  },
   "duration": {
     "week": "t"
   },
@@ -81,6 +86,21 @@
     "motion_delay_seconds": "Zpoždění pohybu (sekundy)",
     "show_idle_overlay": "Zobrazit překrytí klidové místnosti",
     "show_border": "Zobrazit hranice místností",
+    "electricity_view": "Pohled na elektřinu",
+    "electricity_view_helper": "Zobrazí se, když je nainstalovaný Helman.",
+    "electricity_position": "Umístění přepínače",
+    "top_left": "Vlevo nahoře",
+    "top_right": "Vpravo nahoře",
+    "bottom_left": "Vlevo dole",
+    "bottom_right": "Vpravo dole",
+    "electricity_offset_x": "Vzdálenost od strany",
+    "electricity_offset_y": "Vzdálenost od horního nebo dolního okraje",
+    "electricity_return_after": "Návrat na běžný půdorys po",
+    "electricity_return_after_helper": "0 nechá pohled na elektřinu otevřený.",
+    "electricity_limits": "Barvy místností od",
+    "yellow": "Žlutá",
+    "orange": "Oranžová",
+    "red": "Červená",
     "room_color": "Barva místnosti (přepis)",
     "room_color_helper": "Přepíše dynamickou barvu. Ponechte prázdné pro dynamické barvy.",
     "disable_dynamic_color": "Zakázat dynamickou barvu",

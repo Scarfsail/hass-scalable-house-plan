@@ -183,6 +183,7 @@ export class ScalableHousePlanDetail extends LitElement {
                     ${this._entitiesNotOnDetailCount}
                 </div>
                 <div style="flex: 1;"></div>
+                <slot name="electricity-switch"></slot>
             </div>
 
             <div class="content">

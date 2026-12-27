@@ -79,6 +79,7 @@ nav:
       - Dynamic room colours: concepts/dynamic-colors.md
       - House-level element defaults: concepts/element-defaults.md
       - Tap and hold actions: concepts/actions.md
+      - Electricity view: concepts/electricity-view.md
   - Elements:
       - elements/index.md
       - State icon: elements/state-icon.md

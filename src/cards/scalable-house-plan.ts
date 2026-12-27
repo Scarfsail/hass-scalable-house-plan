@@ -8,9 +8,13 @@ import "./scalable-house-plan-detail";
 import "./scalable-house-plan-entities";
 import { cleanupDragControllers } from "../components/element-renderer-shp";
 import { getReadabilityModeCssVars } from "../utils/plan-styles";
-import { HELMAN_ENTITY_DETAIL_TAG, loadHelmanAreas, loadHelmanEntityIds } from "../utils/helman";
+import { computeElectricity, formatPower, getAreaPower, getElectricityViewOptions, getHousePower, type ElectricityModel, type PowerTotal } from "../utils/electricity";
+import { HELMAN_ENTITY_DETAIL_TAG, loadHelmanAreas, loadHelmanElectricity, loadHelmanEntityIds, type ElectricityTree } from "../utils/helman";
 import { watchHassRestart } from "../utils/restart-reload";
+import { getLocalizeFunction } from "../localize";
 import "../components/door-window-detail-shp";
+import "../components/electricity-shared-shp";
+import "../components/electricity-switch-shp";
 import type {
     PositionScalingMode,
     ReadabilityMode,
@@ -19,6 +23,7 @@ import type {
     PlanConfig,
     EntityConfig,
     DynamicColorsConfig,
+    ElectricityViewConfig,
     RoomEntityCache
 } from "./types";
 
@@ -59,6 +64,7 @@ export interface ScalableHousePlanConfig extends LovelaceCardConfig {
     show_room_backgrounds?: boolean;  // Show room background colors (helpful for editing boundaries)
     realtime_updates?: boolean;  // Pass every hass update to children immediately (default: coalesce to once per second)
     dynamic_colors?: DynamicColorsConfig;  // Dynamic room color configuration
+    electricity_view?: ElectricityViewConfig;  // The switch to the electricity view and its options (needs Helman)
     element_defaults?: ElementDefaultConfig[];  // House-level element defaults (keyed by element type)
     _previewRoomIndex?: number;  // Internal: room index to preview in detail view (not persisted, used during editing)
     _editorMode?: boolean;  // Internal: interactive editor mode enabled (not persisted, used during editing)
@@ -79,6 +85,10 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     // Entities with a Helman device detail: their more-info opens that detail instead (read once per page load)
     private _helmanEntityIds: ReadonlySet<string> = new Set();
 
+    private _electricityOptions = getElectricityViewOptions();
+    private _electricity?: ElectricityModel;  // Computed only while the electricity view is open
+    private _returnTimer?: number;  // Back to the normal plan; runs only in the electricity view
+
     // Set by HA on cards shown in the card-editor dialog
     @property({ type: Boolean }) public preview = false;
 
@@ -90,6 +100,9 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     @state() private _hass?: HomeAssistant;
     @state() private _helmanEntityId?: string;  // Entity whose Helman device detail is open
     @state() private _doorWindowDetail?: { entityId: string; controlEntityId?: string };  // Door/window whose popup is open
+    @state() private _electricityTree?: ElectricityTree;  // Missing without Helman: no switch and no view
+    @state() private _electricityView = false;
+    @state() private _sharedPowerOpen = false;  // The list of devices shared between rooms
 
     // Performance optimization: Cache entity IDs per room to avoid expensive lookups.
     // Replaced, never mutated, so that the views notice. Keyed by the room object: names may repeat.
@@ -155,6 +168,51 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
                 height: 100%;
             }
             
+            /* Above the plan; the switch stays in the corner when the shared power wraps to another line */
+            .electricity-bar {
+                position: absolute;
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                justify-content: flex-end;
+                gap: 8px;
+                pointer-events: none;
+            }
+
+            .electricity-bar.top {
+                flex-wrap: wrap-reverse;
+            }
+
+            .electricity-bar.left {
+                flex-direction: row-reverse;
+            }
+
+            .electricity-bar > * {
+                pointer-events: auto;
+            }
+
+            .shared-power {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                height: 42px;
+                padding: 0 14px;
+                border: none;
+                border-radius: 999px;
+                background: rgba(20, 20, 20, 0.85);
+                color: #e1e1e1;
+                font: inherit;
+                font-size: 15px;
+                white-space: nowrap;
+                cursor: pointer;
+                --mdc-icon-size: 18px;
+            }
+
+            .shared-power ha-icon {
+                display: flex;
+                color: #ffc107;
+            }
+
             .edit-mode-badge {
                 position: absolute;
                 top: 12px;
@@ -199,6 +257,11 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         return urlParams.get('edit') === '1';
     }
 
+    /** Whether the card is being edited: the dashboard, or the card in its editor. */
+    private _isBeingEdited(): boolean {
+        return this._editorMode || this.preview || this._isEditMode();
+    }
+
 
     constructor() {
         super();
@@ -207,10 +270,11 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
 
     set hass(hass: HomeAssistant | undefined) {
         if (!hass) return;
-        watchHassRestart(hass, () => !this.isConnected || this._editorMode || this.preview || this._isEditMode());
+        watchHassRestart(hass, () => !this.isConnected || this._isBeingEdited());
         if (!this._incomingHass) {
             loadHelmanEntityIds(hass).then((ids) => this._helmanEntityIds = ids);
             loadHelmanAreas(hass).then(() => this._computeRoomEntityCaches());
+            loadHelmanElectricity(hass).then((tree) => this._electricityTree = tree);
         }
         this._incomingHass = hass;
 
@@ -244,6 +308,11 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
             ...config,
             rooms: config.rooms || [],
         };
+        this._electricityOptions = getElectricityViewOptions(config.electricity_view);
+        if (this._electricityOptions.position === 'hidden') {
+            this._electricityView = false;
+        }
+        this._restartReturnTimer();
 
         // Switching realtime_updates on: drop coalescing state and publish HA's object as-is.
         // Switching it off: publish the wrapped copy so calls from the plan enter immediate mode.
@@ -299,6 +368,13 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
                 this._computeRoomEntityCaches();
             }
         }
+
+        // Once per published hass; a changed config replaces the room caches
+        if (!this._electricityView) {
+            this._electricity = undefined;
+        } else if (['_hass', '_electricityView', '_roomEntityCache'].some((key) => changedProperties.has(key))) {
+            this._electricity = computeElectricity(this._electricityTree!, this._hass!.states, this.config!.rooms);
+        }
     }
 
     updated(changedProperties: Map<string | number | symbol, unknown>) {
@@ -307,6 +383,10 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         // Clean up drag controllers when editor mode is turned off
         if (changedProperties.has('_editorMode') && changedProperties.get('_editorMode') === true && !this._editorMode) {
             cleanupDragControllers();
+        }
+
+        if (changedProperties.has('_electricityView') || changedProperties.has('_helmanEntityId')) {
+            this._restartReturnTimer();
         }
     }
 
@@ -414,6 +494,8 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
                 .houseCache=${this._houseCache}
                 .editorMode=${this._editorMode}
                 .selectedElementKey=${this._selectedElementKey}
+                .electricity=${this._electricity}
+                .electricityLimits=${this._electricityOptions.limits}
             ></scalable-house-plan-overview>
         `;
         
@@ -436,7 +518,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
                         .selectedElementKey=${this._selectedElementKey}
                         .selectedBoundaryPointIndex=${this._selectedBoundaryPointIndex}
                         .roomIndex=${this._selectedRoomIndex}
-                    ></scalable-house-plan-detail>
+                    >${this._renderElectricitySwitch(this._getRoomPower(this._selectedRoomIndex))}</scalable-house-plan-detail>
                 </div>
             </div>
         `: html``;;
@@ -444,6 +526,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         // Show room detail as overlay on top of overview
         return html`
             ${overviewHtml}
+            ${this._currentView === 'overview' ? this._renderElectricityBar() : nothing}
             ${detailHtml}
             ${editModeBadge}
             ${doorWindowDetailHtml}
@@ -451,11 +534,93 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         `;
     }
 
+    /** The switch on the plan and, in the electricity view, the power shared between rooms. */
+    private _renderElectricityBar() {
+        if (!this._electricityTree || !this._hass || this._electricityOptions.position === 'hidden') return nothing;
+        const { position, offset_x, offset_y } = this._electricityOptions;
+        const [vertical, horizontal] = position.split('_');
+        const shared = this._electricity?.shared;
+        return html`
+            <div class="electricity-bar ${vertical} ${horizontal}" style="${horizontal}: ${offset_x}%; ${vertical}: ${offset_y}%">
+                ${shared?.devices.length ? html`
+                    <button class="shared-power" @click=${() => this._sharedPowerOpen = true}>
+                        <ha-icon icon="mdi:share-variant-outline"></ha-icon>
+                        ${getLocalizeFunction(this._hass)('electricity.shared')} ${formatPower(shared.total)}
+                    </button>
+                ` : nothing}
+                ${this._renderElectricitySwitch(getHousePower(this._electricityTree, this._hass.states))}
+            </div>
+            ${shared && this._sharedPowerOpen ? html`
+                <electricity-shared-shp
+                    .hass=${this._hass}
+                    .devices=${shared.devices}
+                    @closed=${() => this._sharedPowerOpen = false}
+                ></electricity-shared-shp>
+            ` : nothing}
+        `;
+    }
+
+    private _renderElectricitySwitch(total: PowerTotal | undefined) {
+        if (!this._electricityTree || this._electricityOptions.position === 'hidden') return nothing;
+        return html`
+            <electricity-switch-shp
+                slot="electricity-switch"
+                .hass=${this._hass}
+                .active=${this._electricityView}
+                .total=${total}
+                .onSelect=${this._selectElectricityView}
+            ></electricity-switch-shp>
+        `;
+    }
+
+    private _selectElectricityView = (electricity: boolean) => {
+        this._flushHass();
+        this._electricityView = electricity;
+        this._sharedPowerOpen = false;
+    };
+
+    /** The room's power: from the model in the electricity view, else only this room's sum. None without the switch. */
+    private _getRoomPower(roomIndex: number): PowerTotal | undefined {
+        if (this._electricityOptions.position === 'hidden') return undefined;
+        if (this._electricity) return this._electricity.rooms[roomIndex]?.total;
+        const { area } = this.config!.rooms[roomIndex];
+        return area && this._electricityTree && this._hass ? getAreaPower(this._electricityTree, this._hass.states, area) : undefined;
+    }
+
+    /** Counts the time to the return to the normal plan from now; not while Helman's detail is open. */
+    private _restartReturnTimer = () => {
+        this._clearReturnTimer();
+        const minutes = this._electricityOptions.return_after;
+        if (!this._electricityView || this._helmanEntityId || !minutes || !this.isConnected) return;
+        this._returnTimer = window.setTimeout(this._returnToNormalPlan, minutes * 60_000);
+    };
+
+    private _clearReturnTimer() {
+        clearTimeout(this._returnTimer);
+        this._returnTimer = undefined;
+    }
+
+    private _returnToNormalPlan = () => {
+        // A Home Assistant dialog open over the room has its own history entry on top of the room's
+        const isRoomCovered = this._currentView !== 'overview' && !!window.history.state?.dialog;
+        if (this._isBeingEdited() || isRoomCovered) {
+            this._restartReturnTimer();
+            return;
+        }
+        this._selectElectricityView(false);
+        this._doorWindowDetail = undefined;
+        if (this._currentView !== 'overview') {
+            this._closeRoomDetail();
+        }
+    };
+
     private _openRoomDetail(roomIndex: number) {
         this._flushHass();
         const room = this.config!.rooms[roomIndex];
 
-        if (room.detail_view && !this._isEditMode()) {
+        // In the electricity view only the dashboard rooms, which stay as they are, open their own view
+        const opensDetailView = !this._electricityView || room.show_as_dashboard;
+        if (room.detail_view && opensDetailView && !this._isEditMode()) {
             this._navigateToView(room.detail_view);
             return;
         }
@@ -493,6 +658,9 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         // Only pop history when not in edit mode
         if (!this._isEditMode() && window.history.state?.view === 'room-detail') {
             history.back();
+        } else if (!this._isEditMode() && window.history.state?.view === 'room-entities') {
+            // The return from the electricity view closes the room under its entities too
+            history.go(-2);
         }
         this.requestUpdate();
     }
@@ -520,6 +688,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     private _handlePopState = (event: PopStateEvent) => {
         this._helmanEntityId = undefined;
         this._doorWindowDetail = undefined;
+        this._sharedPowerOpen = false;
 
         // Don't interfere with edit mode history handling
         if (this._isEditMode()) {
@@ -532,8 +701,10 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         // Handle navigation based on current view
         if (this._currentView === 'entities') {
             // Going back from entities view -> detail view
-            this._currentView = 'detail';
-            this.requestUpdate();
+            if (currentState?.view !== 'room-entities') {
+                this._currentView = 'detail';
+                this.requestUpdate();
+            }
         } else if (this._currentView === 'detail') {
             // Going back from detail view -> overview
             if (!currentState || currentState.view !== 'room-detail') {
@@ -552,10 +723,12 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
 
         // Listen for browser back button
         window.addEventListener('popstate', this._handlePopState);
+        window.addEventListener('pointerdown', this._restartReturnTimer, true);
         this.addEventListener('hass-more-info', this._handleMoreInfo);
         this.addEventListener('shp-door-window-detail', this._handleDoorWindowDetail);
 
         this._flushHass();
+        this._restartReturnTimer();
     }
 
     disconnectedCallback() {
@@ -568,9 +741,11 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         cleanupDragControllers();
         super.disconnectedCallback();
         this._clearHassTimers();
+        this._clearReturnTimer();
 
         // Remove popstate listener
         window.removeEventListener('popstate', this._handlePopState);
+        window.removeEventListener('pointerdown', this._restartReturnTimer, true);
         this.removeEventListener('hass-more-info', this._handleMoreInfo);
         this.removeEventListener('shp-door-window-detail', this._handleDoorWindowDetail);
     }

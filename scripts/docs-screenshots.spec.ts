@@ -32,7 +32,9 @@ const EDITOR = { width: 1280, height: 1400 };  // Tall enough for the whole edit
 
 const CARD = parse(fs.readFileSync(path.join(DEMO_DIR, "willow-lane.yaml"), "utf8"));
 const DEMO = JSON.parse(fs.readFileSync(path.join(DEMO_DIR, "willow-lane-states.json"), "utf8"));
-const DEMO_ENTITY_IDS: string[] = DEMO.entities.map((e: { entity_id: string }) => e.entity_id).sort();
+// The picture of the electricity view: a made-up Helman tree, and the entities it reads besides the demo's
+const ELECTRICITY = JSON.parse(fs.readFileSync(path.join(DEMO_DIR, "willow-lane-electricity.json"), "utf8"));
+const ELECTRICITY_DEMO = { ...DEMO, entities: [...DEMO.entities, ...ELECTRICITY.entities] };
 
 /**
  * Runs in the page before Home Assistant's scripts: every hass object the
@@ -174,7 +176,8 @@ function installWillowLane(demo: any) {
 }
 
 /** Leak guard: the page must know exactly the Willow Lane entities and nothing else. */
-async function expectOnlyWillowLane(page: Page): Promise<void> {
+async function expectOnlyWillowLane(page: Page, demo = DEMO): Promise<void> {
+    const demoEntityIds: string[] = demo.entities.map((e: { entity_id: string }) => e.entity_id).sort();
     const known = await page.evaluate(() => {
         const el = document.querySelector("home-assistant") as any;
         const hass = el?.hass;
@@ -195,9 +198,9 @@ async function expectOnlyWillowLane(page: Page): Promise<void> {
     expect(known.installed, "Willow Lane injection is not installed").toBe(true);
     expect(known.contexts, "HA context providers hold something besides Willow Lane").toEqual([]);
     expect(known.fullEntities, "the entity registry context holds something besides Willow Lane")
-        .toEqual(known.fullEntities.length ? DEMO_ENTITY_IDS : []);
-    expect(known.states, "hass.states holds something besides Willow Lane").toEqual(DEMO_ENTITY_IDS);
-    expect(known.entities, "hass.entities holds something besides Willow Lane").toEqual(DEMO_ENTITY_IDS);
+        .toEqual(known.fullEntities.length ? demoEntityIds : []);
+    expect(known.states, "hass.states holds something besides Willow Lane").toEqual(demoEntityIds);
+    expect(known.entities, "hass.entities holds something besides Willow Lane").toEqual(demoEntityIds);
     expect(known.areas).toBe(DEMO.areas.length);
     expect(known.floors).toBe(0);
     expect(known.language).toBe("en");
@@ -215,7 +218,8 @@ function card(page: Page): Locator {
     return page.locator("hui-panel-view scalable-house-plan").first();
 }
 
-async function openPlan(page: Page, viewport: { width: number; height: number }): Promise<void> {
+async function openPlan(page: Page, viewport: { width: number; height: number }, demo = DEMO): Promise<void> {
+    await page.addInitScript(installWillowLane, demo);
     await page.setViewportSize(viewport);
     await page.goto(`/${URL_PATH}`);
     const room = card(page).locator("scalable-house-plan-room").first();
@@ -224,7 +228,7 @@ async function openPlan(page: Page, viewport: { width: number; height: number })
         await page.reload();
         await room.waitFor({ state: "attached", timeout: 20_000 });
     });
-    await expectOnlyWillowLane(page);
+    await expectOnlyWillowLane(page, demo);
     await settle(page);
 }
 
@@ -350,7 +354,6 @@ test.describe.configure({ mode: "serial" });
 // Every test starts from a fresh page: once a page has been screenshotted, Chrome
 // sometimes stops painting the plan picture in rooms opened afterwards.
 test.beforeEach(async ({ page }) => {
-    await page.addInitScript(installWillowLane, DEMO);
     await serveDemoFiles(page);
 });
 
@@ -412,6 +415,23 @@ test("phone entities view", async ({ page }) => {
     await openRoom(page, "Utility room");
     await cardCall(page, "_openEntitiesView");
     await shoot("entities-phone", card(page));
+});
+
+test("electricity view", async ({ page }) => {
+    // Helman's real bundle registers the same tag
+    await page.route("**/helman_frontend/**", (route) => route.abort());
+    await openPlan(page, DESKTOP, ELECTRICITY_DEMO);
+    await page.evaluate((tree) => {
+        customElements.define("helman-entity-detail", class extends HTMLElement {
+            static entityIds = async () => new Set();
+            static entityIdsByArea = async () => new Map();
+            static electricityTree = async () => tree;
+        });
+    }, ELECTRICITY.tree);
+    await card(page).locator("electricity-switch-shp .electricity").click();
+    await settle(page);
+    await expectOnlyWillowLane(page, ELECTRICITY_DEMO);
+    await shoot("electricity-view", card(page));
 });
 
 async function openEditor(page: Page): Promise<Locator> {

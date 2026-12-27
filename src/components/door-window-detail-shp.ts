@@ -9,6 +9,7 @@ import { AlarmoSensorAndArea, getAlarmoSensorAndArea, getAlarmoSensorState } fro
 import { CoverAction, getCoverActionColor, getCoverActions, performCoverAction } from "../utils/cover-actions";
 import type { EntityHistoryState } from "../utils/entity-history";
 import { entityDisplayName } from "../utils/entity-name";
+import { popupStyles } from "./popup-styles";
 import { DARK_CHIP, getControlColors, getPartialPosition, getSensorColor } from "../elements/door-window-shp";
 
 const DAY_MS = 24 * 3600 * 1000;
@@ -28,63 +29,9 @@ interface StateChange {
 @customElement("door-window-detail-shp")
 export class DoorWindowDetail extends LitElement {
     // Static styles
-    static styles = css`
-        :host {
-            position: fixed;
-            inset: 0;
-            z-index: 10;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-
-        .backdrop {
-            position: absolute;
-            inset: 0;
-            backdrop-filter: blur(8px) brightness(0.7);
-            -webkit-backdrop-filter: blur(8px) brightness(0.7);
-            background: rgba(0, 0, 0, 0.3);
-            cursor: pointer;
-        }
-
-        .panel {
-            position: relative;
-            width: min(360px, calc(100vw - 32px));
-            box-sizing: border-box;
-            padding: 16px;
-            border-radius: var(--ha-card-border-radius, 12px);
-            background: var(--card-background-color, #1c1c1c);
-            color: var(--primary-text-color);
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-            font-size: 14px;
-        }
-
-        .header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            font-size: 18px;
-            font-weight: 500;
-        }
-
-        .close {
-            border: none;
-            background: none;
-            color: var(--secondary-text-color);
-            font-size: 18px;
-            cursor: pointer;
-            padding: 0 4px;
-        }
-
+    static styles = [popupStyles, css`
         .state {
             font-weight: 500;
-        }
-
-        .secondary {
-            color: var(--secondary-text-color);
         }
 
         .buttons {
@@ -147,7 +94,7 @@ export class DoorWindowDetail extends LitElement {
             color: var(--primary-color);
             cursor: pointer;
         }
-    `;
+    `];
 
     // Private properties
     private _localize?: LocalizeFunction;

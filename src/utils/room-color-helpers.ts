@@ -47,6 +47,41 @@ export function calculatePolygonCenter(boundary: [number, number][]): { x: numbe
 }
 
 /**
+ * The parts of the horizontal line at `y` that are inside the polygon, as [from, to]
+ */
+function getHorizontalSpans(boundary: [number, number][], y: number): [number, number][] {
+    const crossings = boundary.flatMap(([x1, y1], index) => {
+        const [x2, y2] = boundary[(index + 1) % boundary.length];
+        return (y1 <= y) === (y2 <= y) ? [] : [x1 + (y - y1) / (y2 - y1) * (x2 - x1)];
+    }).sort((a, b) => a - b);
+    return crossings.flatMap((to, index): [number, number][] => index % 2 ? [[crossings[index - 1], to]] : []);
+}
+
+/**
+ * Calculate the point for a room's label: the polygon center, or when that is outside
+ * (an L-shaped room) the middle of the largest horizontal strip between two vertices
+ */
+export function calculatePolygonLabelPoint(boundary: [number, number][]): { x: number; y: number } {
+    const center = calculatePolygonCenter(boundary);
+    if (getHorizontalSpans(boundary, center.y).some(([from, to]) => from <= center.x && center.x <= to)) return center;
+
+    let point = center;
+    let largest = 0;
+    const ys = boundary.map(([, y]) => y).sort((a, b) => a - b);
+    for (let i = 1; i < ys.length; i++) {
+        const y = (ys[i - 1] + ys[i]) / 2;
+        for (const [from, to] of getHorizontalSpans(boundary, y)) {
+            const size = (to - from) * (ys[i] - ys[i - 1]);
+            if (size > largest) {
+                largest = size;
+                point = { x: (from + to) / 2, y };
+            }
+        }
+    }
+    return point;
+}
+
+/**
  * Adjust opacity of rgba color string
  */
 export function adjustOpacity(rgbaColor: string, opacity: number): string {
