@@ -499,16 +499,21 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
             ></scalable-house-plan-overview>
         `;
         
-        let detailHtml =
-        this._currentView === 'detail' && this._selectedRoomIndex !== null && this.config.rooms[this._selectedRoomIndex] ?
+        const room = this._currentView === 'detail' && this._selectedRoomIndex !== null
+            ? this.config.rooms[this._selectedRoomIndex]
+            : undefined;
+        const roomSwitch = room ? this._renderElectricitySwitch(this._getRoomPower(this._selectedRoomIndex!)) : nothing;
+
+        let detailHtml = room ?
         html`
             <div class="detail-overlay">
                 <div class="detail-backdrop" @click=${() => this._closeRoomDetail()}></div>
                 <div class="detail-content">
                     <scalable-house-plan-detail
                         style="${readabilityStyle}"
+                        ?electricity-switch=${roomSwitch !== nothing}
                         .hass=${this._hass}
-                        .room=${this.config.rooms[this._selectedRoomIndex]}
+                        .room=${room}
                         .config=${this.config}
                         .onBack=${() => this._closeRoomDetail()}
                         .onShowEntities=${() => this._openEntitiesView()}
@@ -518,7 +523,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
                         .selectedElementKey=${this._selectedElementKey}
                         .selectedBoundaryPointIndex=${this._selectedBoundaryPointIndex}
                         .roomIndex=${this._selectedRoomIndex}
-                    >${this._renderElectricitySwitch(this._getRoomPower(this._selectedRoomIndex))}</scalable-house-plan-detail>
+                    >${roomSwitch}</scalable-house-plan-detail>
                 </div>
             </div>
         `: html``;;

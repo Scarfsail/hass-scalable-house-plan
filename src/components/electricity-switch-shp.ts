@@ -43,6 +43,12 @@ export class ElectricitySwitch extends LitElement {
             background: #ffc107;
             color: #1c1c1c;
         }
+
+        @media (max-width: 480px) {
+            button {
+                padding: 0 8px;
+            }
+        }
     `;
 
     // Public properties

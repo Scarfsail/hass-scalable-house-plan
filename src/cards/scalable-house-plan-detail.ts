@@ -74,6 +74,13 @@ export class ScalableHousePlanDetail extends LitElement {
                 color: var(--primary-text-color);
             }
 
+            :host([electricity-switch]) .room-name {
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
             .entity-badge {
                 display: flex;
                 align-items: center;
@@ -119,6 +126,25 @@ export class ScalableHousePlanDetail extends LitElement {
                 width: 100%;
                 height: 100%;
                 cursor: pointer;
+            }
+
+            /* On a phone the electricity switch leaves little room for the name */
+            @media (max-width: 480px) {
+                :host([electricity-switch]) .header {
+                    padding: 8px;
+                }
+
+                :host([electricity-switch]) .back-button {
+                    margin-right: 4px;
+                }
+
+                :host([electricity-switch]) .entity-badge {
+                    margin: 0 6px;
+                }
+
+                :host([electricity-switch]) .room-icon {
+                    display: none;
+                }
             }
         `;
     }

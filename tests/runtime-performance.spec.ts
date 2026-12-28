@@ -1123,6 +1123,25 @@ test.describe("Scalable House Plan - electricity view", () => {
         await expect(layer(page)).toHaveCount(0);
     });
 
+    test("a phone-wide room header keeps the back button, the badge and the switch inside", async ({ page }) => {
+        await page.setViewportSize({ width: 360, height: 740 });
+        await setupElectricity(page, { rooms: [{ ...ROOMS[0], name: "Children's bedroom upstairs" }, ...ROOMS.slice(1)] });
+        await select(page, "electricity");
+        await openDetail(page);
+        await expect(toggle(page)).toHaveText("≈ 139 W");
+        await push(page, { "sensor.shp_tv": power(1600) });
+        await idle(page);
+        await expect(toggle(page)).toHaveText("≈ 1.6 kW");
+
+        const card = (await page.locator("scalable-house-plan").first().boundingBox())!;
+        for (const part of [detail(page).locator(".back-button"), detail(page).locator(".entity-badge"),
+            toggle(page).locator(".plan"), toggle(page).locator(".electricity")]) {
+            const box = (await part.boundingBox())!;
+            expect(box.x).toBeGreaterThanOrEqual(card.x);
+            expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width);
+        }
+    });
+
     test("the power is computed once per published hass, and only where it is shown", async ({ page }) => {
         await setupElectricity(page);
         // Every computation, of the whole model or of one room, reads the tree's devices once
