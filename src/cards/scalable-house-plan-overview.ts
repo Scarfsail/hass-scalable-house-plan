@@ -5,8 +5,9 @@ import type { HomeAssistant } from "../../types/ha";
 import type { Room, RoomEntityCache } from "./types";
 import type { ScalableHousePlanConfig, HouseCache } from "./scalable-house-plan";
 import { CreateCardElement, getCreateCardElement, applyScaleLimits, hasViewportChanged, PinchZoomController } from "../utils";
-import type { ElectricityModel } from "../utils/electricity";
+import type { ElectricityModel, PlanHighlight } from "../utils/electricity";
 import "../components/scalable-house-plan-room";
+import "../components/electricity-highlight-shp";
 import "../components/electricity-layer-shp";
 
 const NARROW_CARD_PX = 600;
@@ -26,6 +27,7 @@ export class ScalableHousePlanOverview extends LitElement {
     @property({ attribute: false }) public selectedElementKey?: string | null;
     @property({ attribute: false }) public electricity?: ElectricityModel;  // Set while the electricity view is open
     @property({ attribute: false }) public electricityLimits!: number[];
+    @property({ attribute: false }) public electricityHighlight?: PlanHighlight;  // What a breaker or a box powers
 
     @state() private _createCardElement: CreateCardElement = null;
     // Cache for element cards across all rooms (key: entity_id, value: card element)
@@ -138,6 +140,7 @@ export class ScalableHousePlanOverview extends LitElement {
                     <img src="${this.config.image}" style="width: ${this.config.image_width}px; height: ${this.config.image_height}px; display: block;" />
                     ${this.electricity ? this._renderElectricityLayer(this.electricity) : nothing}
                     ${rooms}
+                    ${this.electricityHighlight ? this._renderElectricityHighlight(this.electricityHighlight) : nothing}
                 </div>
             </div>
         `;
@@ -179,9 +182,21 @@ export class ScalableHousePlanOverview extends LitElement {
                 .size=${{ width: this.config!.image_width, height: this.config!.image_height }}
                 .scale=${{ scaleX: this._lastScaleX, scaleY: this._lastScaleY }}
                 .narrow=${this._isNarrow}
+                .plain=${!!this.electricityHighlight}
                 .editorMode=${this.editorMode}
                 .onRoomClick=${this.onRoomClick}
             ></electricity-layer-shp>
+        `;
+    }
+
+    private _renderElectricityHighlight(highlight: PlanHighlight) {
+        return html`
+            <electricity-highlight-shp
+                .planRooms=${this.config!.rooms}
+                .highlight=${highlight}
+                .size=${{ width: this.config!.image_width, height: this.config!.image_height }}
+                .scale=${{ scaleX: this._lastScaleX, scaleY: this._lastScaleY }}
+            ></electricity-highlight-shp>
         `;
     }
 

@@ -14,6 +14,11 @@ export function getLocalizeFunction(hass: HomeAssistant): LocalizeFunction {
     return (string: string) => localize(string, lang);
 }
 
+/** A text with {count}; its `_one` form is for 1. */
+export function localizeCount(localize: LocalizeFunction, key: string, count: number): string {
+    return localize(count === 1 ? `${key}_one` : key).replace('{count}', count.toString());
+}
+
 export function localize(
     string: string,
     language: string = 'en',

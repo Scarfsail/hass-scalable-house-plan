@@ -8,10 +8,22 @@ import "./scalable-house-plan-detail";
 import "./scalable-house-plan-entities";
 import { cleanupDragControllers } from "../components/element-renderer-shp";
 import { getReadabilityModeCssVars } from "../utils/plan-styles";
-import { computeElectricity, formatPower, getAreaPower, getElectricityViewOptions, getHousePower, type ElectricityModel, type PowerTotal } from "../utils/electricity";
+import {
+    computeElectricity,
+    computeHighlight,
+    formatPower,
+    getAreaPower,
+    getElectricityViewOptions,
+    getHousePower,
+    type DeviceSelection,
+    type ElectricityModel,
+    type PlanHighlight,
+    type PlanTarget,
+    type PowerTotal,
+} from "../utils/electricity";
 import { HELMAN_ENTITY_DETAIL_TAG, loadHelmanAreas, loadHelmanElectricity, loadHelmanEntityIds, type ElectricityTree } from "../utils/helman";
 import { watchHassRestart } from "../utils/restart-reload";
-import { getLocalizeFunction } from "../localize";
+import { getLocalizeFunction, localizeCount } from "../localize";
 import "../components/door-window-detail-shp";
 import "../components/electricity-shared-shp";
 import "../components/electricity-switch-shp";
@@ -87,6 +99,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
 
     private _electricityOptions = getElectricityViewOptions();
     private _electricity?: ElectricityModel;  // Computed only while the electricity view is open
+    private _highlight?: PlanHighlight;  // What `_highlighted` powers
     private _returnTimer?: number;  // Back to the normal plan; runs only in the electricity view
 
     // Set by HA on cards shown in the card-editor dialog
@@ -103,6 +116,9 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     @state() private _electricityTree?: ElectricityTree;  // Missing without Helman: no switch and no view
     @state() private _electricityView = false;
     @state() private _sharedPowerOpen = false;  // The list of devices shared between rooms
+    @state() private _openedThroughBox = false;  // The room was opened from a distribution box: a dashboard room shows its electricity too
+    @state() private _selection?: DeviceSelection;  // Device selected in the room's electricity view
+    @state() private _highlighted?: PlanTarget;  // Breaker or box whose rooms are marked on the plan
 
     // Performance optimization: Cache entity IDs per room to avoid expensive lookups.
     // Replaced, never mutated, so that the views notice. Keyed by the room object: names may repeat.
@@ -211,6 +227,32 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
             .shared-power ha-icon {
                 display: flex;
                 color: #ffc107;
+            }
+
+            /* Clear of the switch, which is in one of the corners */
+            .plan-highlight {
+                position: absolute;
+                left: 50%;
+                transform: translateX(-50%);
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                width: max-content;
+                max-width: calc(100% - 24px);
+                box-sizing: border-box;
+                padding: 8px 14px;
+                border: 2px solid #4fc3f7;
+                border-radius: 20px;
+                background: #0b2733;
+                color: white;
+                font: inherit;
+                font-size: 15px;
+                cursor: pointer;
+                --mdc-icon-size: 18px;
+            }
+
+            .plan-highlight ha-icon {
+                display: flex;
             }
 
             .edit-mode-badge {
@@ -372,8 +414,17 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         // Once per published hass; a changed config replaces the room caches
         if (!this._electricityView) {
             this._electricity = undefined;
-        } else if (['_hass', '_electricityView', '_roomEntityCache'].some((key) => changedProperties.has(key))) {
+            this._selection = undefined;
+            this._highlighted = undefined;
+            this._highlight = undefined;
+            return;
+        }
+        const isModelChanged = ['_hass', '_electricityView', '_roomEntityCache'].some((key) => changedProperties.has(key));
+        if (isModelChanged) {
             this._electricity = computeElectricity(this._electricityTree!, this._hass!.states, this.config!.rooms);
+        }
+        if (isModelChanged || changedProperties.has('_highlighted')) {
+            this._highlight = this._highlighted && computeHighlight(this._electricity!, this.config!.rooms, this._highlighted);
         }
     }
 
@@ -496,12 +547,15 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
                 .selectedElementKey=${this._selectedElementKey}
                 .electricity=${this._electricity}
                 .electricityLimits=${this._electricityOptions.limits}
+                .electricityHighlight=${this._highlight}
             ></scalable-house-plan-overview>
         `;
         
         const room = this._currentView === 'detail' && this._selectedRoomIndex !== null
             ? this.config.rooms[this._selectedRoomIndex]
             : undefined;
+        // Dashboard rooms keep their controls, unless a distribution box led here
+        const showsElectricity = room && (!room.show_as_dashboard || this._openedThroughBox);
         const roomSwitch = room ? this._renderElectricitySwitch(this._getRoomPower(this._selectedRoomIndex!)) : nothing;
 
         let detailHtml = room ?
@@ -523,6 +577,11 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
                         .selectedElementKey=${this._selectedElementKey}
                         .selectedBoundaryPointIndex=${this._selectedBoundaryPointIndex}
                         .roomIndex=${this._selectedRoomIndex}
+                        .electricity=${showsElectricity ? this._electricity : undefined}
+                        .selection=${this._selection}
+                        .onSelectDevice=${this._selectDevice}
+                        .onOpenBoxRoom=${this._openBoxRoom}
+                        .onShowOnPlan=${this._showOnPlan}
                     >${roomSwitch}</scalable-house-plan-detail>
                 </div>
             </div>
@@ -532,6 +591,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         return html`
             ${overviewHtml}
             ${this._currentView === 'overview' ? this._renderElectricityBar() : nothing}
+            ${this._currentView === 'overview' && this._highlight ? this._renderHighlightLabel(this._highlight) : nothing}
             ${detailHtml}
             ${editModeBadge}
             ${doorWindowDetailHtml}
@@ -565,6 +625,19 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         `;
     }
 
+    /** Names the way to the marked rooms, and closes it. */
+    private _renderHighlightLabel({ device, boxes, rooms }: PlanHighlight) {
+        const way = [...boxes.map(({ displayName }) => displayName),
+            localizeCount(getLocalizeFunction(this._hass!), 'electricity.rooms', rooms.length)].join(' › ');
+        const side = this._electricityOptions.position.startsWith('top') ? 'bottom' : 'top';
+        return html`
+            <button class="plan-highlight" style="${side}: 12px" @click=${() => this._highlighted = undefined}>
+                <span>${device ? `${device.name}: ` : ''}${way}</span>
+                <ha-icon icon="mdi:close"></ha-icon>
+            </button>
+        `;
+    }
+
     private _renderElectricitySwitch(total: PowerTotal | undefined) {
         if (!this._electricityTree || this._electricityOptions.position === 'hidden') return nothing;
         return html`
@@ -582,6 +655,29 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         this._flushHass();
         this._electricityView = electricity;
         this._sharedPowerOpen = false;
+    };
+
+    private _selectDevice = (selection: DeviceSelection | undefined) => {
+        this._selection = selection;
+    };
+
+    /** From one room to another through a distribution box; Back still leads to the plan. */
+    private _openBoxRoom = (roomIndex: number) => {
+        this._flushHass();
+        this._selection = undefined;
+        this._selectedRoomIndex = roomIndex;
+        this._openedThroughBox = true;
+        if (this._isEditMode()) {
+            // Tell the editor which room is open, as a tap on the plan does
+            window.dispatchEvent(new CustomEvent('scalable-house-plan-room-preview', { detail: { roomIndex, showPreview: true } }));
+        } else {
+            history.replaceState({ view: 'room-detail', roomIndex }, '', '');
+        }
+    };
+
+    private _showOnPlan = (target: PlanTarget) => {
+        this._highlighted = target;
+        this._closeRoomDetail();
     };
 
     /** The room's power: from the model in the electricity view, else only this room's sum. None without the switch. */
@@ -630,6 +726,8 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
             return;
         }
 
+        this._selection = undefined;
+        this._openedThroughBox = false;
         this._selectedRoomIndex = roomIndex;
         this._currentView = 'detail';
         // Only use history API when not in edit mode to avoid conflicts

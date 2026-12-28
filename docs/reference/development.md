@@ -43,7 +43,7 @@ It needs the same `.env` and running Home Assistant as the tests. It provisions 
 - serves `willow-lane.jpg` and a placeholder camera frame from `docs/demo/`,
 - shows the UI in English with the dark theme, without saving anything to the user's profile.
 
-Helman's data is refused in every picture. The picture of the electricity view gets a made-up tree of devices, with the states of their power sensors and breakers, from `docs/demo/willow-lane-electricity.json`.
+Helman's data is refused in every picture. The pictures of the electricity view get a made-up tree of devices and distribution boxes, with the states of their power sensors and breakers, from `docs/demo/willow-lane-electricity.json`.
 
 It writes 256-colour PNGs to `docs/assets/images/`, each a crop of the card or of its editor, never of the whole page. The script is `scripts/docs-screenshots.spec.ts`; it runs as the `docs` Playwright project, which `npm test` leaves out.
 

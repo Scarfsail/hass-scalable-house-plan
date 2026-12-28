@@ -97,12 +97,23 @@ export function getAlsoServesText(
         return undefined;
     }
 
+    return shortenAreaNames(hass, areaIds.filter((areaId) => areaId !== roomAreaId), 'entities.also_serves', localize);
+}
+
+/**
+ * Get a text naming areas: up to two names, then the number of the rest
+ * @param hass - HomeAssistant instance
+ * @param areaIds - Areas to name
+ * @param key - Text with {areas}; its `_more` form also has {count}
+ * @param localize - Localize function
+ * @returns Text
+ */
+export function shortenAreaNames(hass: HomeAssistant, areaIds: string[], key: string, localize: LocalizeFunction): string {
     const names = areaIds
-        .filter((areaId) => areaId !== roomAreaId)
         .map((areaId) => getAreaName(hass, areaId) ?? areaId)
         .sort((a, b) => a.localeCompare(b));
 
-    return localize(names.length > 2 ? 'entities.also_serves_more' : 'entities.also_serves')
+    return localize(names.length > 2 ? `${key}_more` : key)
         .replace('{count}', (names.length - 2).toString())
         .replace('{areas}', () => names.slice(0, 2).join(', '));
 }

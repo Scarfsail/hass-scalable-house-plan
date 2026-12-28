@@ -4,6 +4,7 @@ import type { Room } from "../cards/types";
 import { actionHandler, type ActionHandlerEvent } from "../utils/action-handler";
 import { DEFAULT_DEVICE_ICON, LIMIT_COLORS, formatPower, getPowerLevel, type RoomElectricity } from "../utils/electricity";
 import { calculatePolygonLabelPoint } from "../utils/room-color-helpers";
+import { BOX_ICON } from "./electricity-ui";
 
 const WITHOUT_POWER_ICONS: Record<RoomElectricity["withoutPower"][number], string> = {
     lights: "mdi:lightbulb-off-outline",
@@ -86,6 +87,12 @@ export class ElectricityLayer extends LitElement {
         .power ha-icon {
             color: #ffc107;
         }
+
+        .box {
+            padding: 4px;
+            border-radius: 8px;
+            background: rgba(20, 20, 20, 0.85);
+        }
     `;
 
     // Public properties
@@ -96,6 +103,8 @@ export class ElectricityLayer extends LitElement {
     @property({ attribute: false }) public scale!: { scaleX: number; scaleY: number };
     /** On a narrow card a room is labelled from the second limit. */
     @property({ type: Boolean, reflect: true }) public narrow = false;
+    /** Only dimmed, under what a breaker or a box powers. */
+    @property({ type: Boolean }) public plain = false;
     @property({ type: Boolean }) public editorMode = false;
     @property({ attribute: false }) public onRoomClick!: (room: Room, index: number) => void;
 
@@ -116,14 +125,15 @@ export class ElectricityLayer extends LitElement {
                     ${this.planRooms.map((room, index) => room.show_as_dashboard ? nothing : this._renderRoom(room, index))}
                 </svg>
             `}
-            ${this.planRooms.map((room, index) => room.show_as_dashboard ? nothing : this._renderLabel(room, this.electricity[index]))}
+            ${this.plain ? nothing : this.planRooms.map((room, index) =>
+                room.show_as_dashboard ? nothing : this._renderLabel(room, this.electricity[index]))}
         `;
     }
 
     // Private helper methods
     private _renderRoom(room: Room, index: number) {
         const points = room.boundary.map((point) => point.join(',')).join(' ');
-        const electricity = this.electricity[index];
+        const electricity = this.plain ? undefined : this.electricity[index];
         const level = electricity ? getPowerLevel(electricity.total.power, this.limits) : 0;
         return svg`
             <polygon
@@ -140,7 +150,7 @@ export class ElectricityLayer extends LitElement {
 
     private _renderLabel(room: Room, electricity: RoomElectricity | undefined) {
         if (!electricity) return nothing;
-        const { total, largest, withoutPower } = electricity;
+        const { total, largest, withoutPower, hasBox } = electricity;
         const hasPower = getPowerLevel(total.power, this.limits) >= (this.narrow ? 2 : 1);
         const { x, y } = calculatePolygonLabelPoint(room.boundary);
         const { scaleX, scaleY } = this.scale;
@@ -157,6 +167,7 @@ export class ElectricityLayer extends LitElement {
                         ${withoutPower.map((circuit) => html`<ha-icon icon=${WITHOUT_POWER_ICONS[circuit]}></ha-icon>`)}
                     </div>
                 ` : nothing}
+                ${hasBox ? html`<ha-icon class="box" icon=${BOX_ICON}></ha-icon>` : nothing}
             </div>
         `;
     }

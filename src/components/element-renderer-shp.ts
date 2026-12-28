@@ -336,9 +336,24 @@ function getPositionCacheKey(uniqueKey: string, scale: number, scaleRatio: numbe
 }
 
 /**
+ * Scale values of an element placed in a room, for calculatePositionStyles
+ */
+export function getElementScales(scale: number, scaleRatio: number, isOverview: boolean): { elementScale: number; lengthScale: number } {
+    // Calculate element scale: 1 + (planScale - 1) * scaleRatio
+    // When scale=5, ratio=0.5: elementScale = 1 + 4*0.5 = 3
+    // When scale=5, ratio=0: elementScale = 1 (no scaling)
+    // When scale=5, ratio=1: elementScale = 5 (full scaling)
+    const elementScale = 1 + (scale - 1) * scaleRatio;
+
+    // Factor that makes a length (door/window bar) follow the plan scale on screen despite the
+    // wrapper's scale(elementScale). The overview content is already scaled by the plan as a whole.
+    return { elementScale, lengthScale: isOverview ? 1 : scale / elementScale };
+}
+
+/**
  * Calculate position styles (expensive operation - cached)
  */
-function calculatePositionStyles(
+export function calculatePositionStyles(
     plan: any,
     scale: number,
     scaleRatio: number,
@@ -847,21 +862,13 @@ export function renderElements(options: ElementRendererOptions): unknown[] {
     // Extract position cache from HouseCache (only cache kept - self-invalidating via key)
     const posCache = houseCache.position;
 
-    // Calculate element scale: 1 + (planScale - 1) * scaleRatio
-    // When scale=5, ratio=0.5: elementScale = 1 + 4*0.5 = 3
-    // When scale=5, ratio=0: elementScale = 1 (no scaling)
-    // When scale=5, ratio=1: elementScale = 5 (full scaling)
-    const elementScale = 1 + (scale - 1) * scaleRatio;
-
     // Generate bounds key for position cache
     const boundsKey = getBoundsKey(roomBounds);
 
     const isOverview = !!originalRoom;
     const mode: 'overview' | 'detail' = isOverview ? 'overview' : 'detail';
 
-    // Factor that makes a length (door/window bar) follow the plan scale on screen despite the
-    // wrapper's scale(elementScale). The overview content is already scaled by the plan as a whole.
-    const lengthScale = isOverview ? 1 : scale / elementScale;
+    const { elementScale, lengthScale } = getElementScales(scale, scaleRatio, isOverview);
     const roomForInfoBox = originalRoom || room;
 
     // Build element structure (cached on room.entities ref; see buildElementStructureCached)

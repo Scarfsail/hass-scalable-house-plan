@@ -14,7 +14,7 @@
 - **Built from your areas.** Give a room a Home Assistant area and it takes the area's name, icon and entities ([rooms and areas](concepts/rooms-and-areas.md)).
 - **Fifteen element types,** from simple state icons to a thermostat control, gate buttons and grouped elements ([elements](elements/index.md)).
 - **Rooms as dashboards.** A room can render as a dark screen panel for readings and badges ([rooms as dashboards](dashboards.md)).
-- **What uses power now.** With [Helman](https://github.com/Scarfsail/hass-helman), one tap colours the rooms by their watts and marks those without power ([electricity view](concepts/electricity-view.md)).
+- **What uses power now.** With [Helman](https://github.com/Scarfsail/hass-helman), one tap colours the rooms by their watts and marks those without power, and a room shows what each device hangs on, from the distribution box down ([electricity view](concepts/electricity-view.md)).
 - **Made for phones and wall tablets.** Pinch to zoom, phone-sized detail views and updates throttled to once a second so a busy house doesn't slow the tablet down.
 
 <div class="shots" markdown>
