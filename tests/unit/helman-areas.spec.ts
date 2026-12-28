@@ -75,6 +75,30 @@ test.describe("getAreaEntities with Helman", () => {
     });
 });
 
+test.describe("loadHelmanElectricity", () => {
+    const lookup = async (electricityTree?: () => Promise<unknown>) => {
+        const { getAreaEntities, loadHelmanAreas, loadHelmanElectricity, loadHelmanEntityIds } =
+            loadModules({ ...helmanWith({ b: ["switch.pump"] }), electricityTree });
+        const tree = await loadHelmanElectricity(hass);
+        await loadHelmanAreas(hass);
+        // The other lookups keep working
+        expect(getAreaEntities(hass, "b")).toEqual(["switch.pump"]);
+        expect(await loadHelmanEntityIds(hass)).toEqual(new Set(["switch.pump"]));
+        return tree;
+    };
+
+    test("returns the tree", async () => {
+        const tree = { housePower: null, devices: [{ id: "tv" }] };
+        expect(await lookup(async () => tree)).toBe(tree);
+    });
+
+    test("is empty with an older Helman, an error or no devices", async () => {
+        expect(await lookup()).toBeUndefined();
+        expect(await lookup(async () => { throw new Error("not ready"); })).toBeUndefined();
+        expect(await lookup(async () => ({ housePower: null, devices: [] }))).toBeUndefined();
+    });
+});
+
 test.describe("getAlsoServesText", () => {
     const serves = async (areaIds: string[], roomAreaId?: string) => {
         const { getAlsoServesText, getHelmanEntityAreas, loadHelmanAreas } = loadModules(

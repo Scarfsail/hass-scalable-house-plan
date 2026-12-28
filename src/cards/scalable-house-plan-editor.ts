@@ -1,10 +1,11 @@
 import { LitElement, html, css } from "lit-element";
 import { customElement, property, state, query } from "lit/decorators.js";
 import type { HomeAssistant, LovelaceCardEditor } from "../../types/ha";
-import type { Room, EntityConfig, PositionScalingMode } from "./types";
+import type { ElectricityViewConfig, Room, EntityConfig, PositionScalingMode } from "./types";
 import type { ScalableHousePlanConfig } from "./scalable-house-plan";
 import { sharedStyles } from "./editor-components/shared-styles";
 import { loadHaEntityPicker } from "../utils/load-ha-elements";
+import { LIMIT_COLORS, getElectricityViewOptions } from "../utils/electricity";
 import { loadHelmanAreas } from "../utils/helman";
 import { generateElementKey } from "../components/element-renderer-shp";
 import { getLocalizeFunction, type LocalizeFunction } from "../localize";
@@ -92,6 +93,31 @@ export class ScalableHousePlanEditor extends LitElement implements LovelaceCardE
 
             .basic-config ha-select {
                 width: 100%;
+            }
+
+            .electricity-view {
+                display: flex;
+                flex-direction: column;
+                gap: 16px;
+            }
+
+            .electricity-view .secondary {
+                color: var(--secondary-text-color);
+            }
+
+            .limits {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 16px;
+            }
+
+            .limits .color-field-wrapper {
+                flex: 1;
+                min-width: 130px;
+            }
+
+            .limits ha-selector {
+                flex: 1;
             }
         `
     ];
@@ -287,6 +313,23 @@ export class ScalableHousePlanEditor extends LitElement implements LovelaceCardE
                                 ></ha-switch>
                             </ha-formfield>
                         </div>
+                    </div>
+                </div>
+
+                <!-- Electricity View Section -->
+                <div class="config-section collapsible-section">
+                    <div class="section-header ${this._expandedSections.has('electricityView') ? 'expanded' : ''}" @click=${() => this._toggleSection('electricityView')}>
+                        <div class="section-title">
+                            <ha-icon 
+                                icon="mdi:chevron-right" 
+                                class="expand-icon ${this._expandedSections.has('electricityView') ? 'expanded' : ''}"
+                            ></ha-icon>
+                            <ha-icon icon="mdi:flash"></ha-icon>
+                            ${this.localize('editor.electricity_view')}
+                        </div>
+                    </div>
+                    <div class="section-content ${this._expandedSections.has('electricityView') ? 'expanded' : ''}">
+                        ${this._renderElectricityView()}
                     </div>
                 </div>
 
@@ -1046,6 +1089,66 @@ export class ScalableHousePlanEditor extends LitElement implements LovelaceCardE
             ...this._config,
             dynamic_colors: { ...this._config.dynamic_colors, show_border: (ev.target as any).checked }
         };
+        this._configChanged();
+    }
+
+    private _renderElectricityView() {
+        const options = getElectricityViewOptions(this._config.electricity_view);
+        const positions = ['top_left', 'top_right', 'bottom_left', 'bottom_right', 'hidden'];
+        const slider = (max: number, unit: string) => ({ number: { min: 0, max, mode: 'slider', unit_of_measurement: unit } });
+        return html`
+            <div class="electricity-view">
+                <div class="secondary">${this.localize('editor.electricity_view_helper')}</div>
+                ${this._renderElectricityOption('position', this.localize('editor.electricity_position'), options.position, {
+                    select: {
+                        mode: 'box',
+                        options: positions.map((value) => ({ value, label: this.localize(`editor.${value}`) })),
+                    },
+                })}
+                ${this._renderElectricityOption('offset_x', this.localize('editor.electricity_offset_x'), options.offset_x, slider(40, '%'))}
+                ${this._renderElectricityOption('offset_y', this.localize('editor.electricity_offset_y'), options.offset_y, slider(40, '%'))}
+                ${this._renderElectricityOption('return_after', this.localize('editor.electricity_return_after'), options.return_after, slider(15, 'min'),
+                    this.localize('editor.electricity_return_after_helper'))}
+                <div>${this.localize('editor.electricity_limits')}</div>
+                <div class="limits">
+                    ${['yellow', 'orange', 'red'].map((color, index) => html`
+                        <div class="color-field-wrapper">
+                            <div class="color-swatch" style="background-color: ${LIMIT_COLORS[index]}"></div>
+                            <ha-selector
+                                .hass=${this.hass}
+                                .selector=${{ number: { min: 0, mode: 'box', unit_of_measurement: 'W' } }}
+                                .label=${this.localize(`editor.${color}`)}
+                                .required=${false}
+                                .value=${options.limits[index]}
+                                @value-changed=${(ev: CustomEvent) => this._electricityOptionChanged(ev, 'limits',
+                                    options.limits.map((limit, i) => i === index ? ev.detail.value : limit))}
+                            ></ha-selector>
+                        </div>
+                    `)}
+                </div>
+            </div>
+        `;
+    }
+
+    private _renderElectricityOption(option: keyof ElectricityViewConfig, label: string, value: unknown, selector: object, helper?: string) {
+        return html`
+            <ha-selector
+                data-option=${option}
+                .hass=${this.hass}
+                .selector=${selector}
+                .label=${label}
+                .required=${false}
+                .value=${value}
+                .helper=${helper}
+                @value-changed=${(ev: CustomEvent) => this._electricityOptionChanged(ev, option, ev.detail.value)}
+            ></ha-selector>
+        `;
+    }
+
+    private _electricityOptionChanged(ev: CustomEvent, option: keyof ElectricityViewConfig, value: unknown): void {
+        ev.stopPropagation();
+        if (ev.detail.value === undefined) return;  // An emptied number field
+        this._config = { ...this._config, electricity_view: { ...this._config.electricity_view, [option]: value } };
         this._configChanged();
     }
 

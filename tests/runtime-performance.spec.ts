@@ -125,7 +125,7 @@ async function setupPlan(page: Page, cardOverrides: Record<string, unknown> = {}
             push(patch: StatePatch = {}, newRegistry = false) {
                 const states = { ...this.base.states };
                 for (const [id, p] of Object.entries(patch)) {
-                    const prev = states[id];
+                    const prev = states[id] ?? { entity_id: id, attributes: {} };  // A made-up entity of a test
                     states[id] = {
                         ...prev,
                         state: p.state ?? prev.state,
@@ -846,6 +846,548 @@ test.describe("Scalable House Plan - Helman areas", () => {
     });
 });
 
+test.describe("Scalable House Plan - electricity view", () => {
+    const AREA_A = "shp_area_a";
+    const AREA_B = "shp_area_b";
+    const AREA_C = "shp_area_c";
+    const [livingRoom, kitchen, garage] = FIXTURE_CARD.rooms;
+    const DETAIL_VIEW = "/shp-e2e-test/0?from=room";
+    // A usual room, one that opens another view on a tap, and a dashboard room
+    const ROOMS = [
+        { ...livingRoom, area: AREA_A },
+        { ...kitchen, name: "Kids' room", area: AREA_B, detail_view: DETAIL_VIEW, elements_clickable_on_overview: true },
+        { ...garage, area: AREA_C, show_as_dashboard: true },
+    ];
+
+    const device = (id: string, areaIds: string[], overrides: Record<string, unknown> = {}) => ({
+        id, name: id, icon: null, powerEntityId: `sensor.shp_${id}`, isEstimated: false, switchEntityId: null, coverEntityId: null,
+        areaIds, countedAreaId: areaIds.length === 1 ? areaIds[0] : null, isBreaker: false, roomCircuit: [], children: [],
+        ...overrides,
+    });
+    const TREE = {
+        housePower: { entityId: "sensor.shp_house", sign: -1 },
+        devices: [
+            device("tv", [AREA_A], { icon: "mdi:television", isEstimated: true }),
+            device("oven", [AREA_C]),
+            device("pump", [AREA_A, AREA_B]),
+            device("breaker", [AREA_B], { switchEntityId: "switch.shp_breaker", isBreaker: true, roomCircuit: ["lights", "sockets"] }),
+        ],
+    };
+    const power = (watts: number) => ({ state: String(watts), attributes: { unit_of_measurement: "W" } });
+    const STATES: StatePatch = {
+        "sensor.shp_house": power(-1649),
+        "sensor.shp_tv": power(139),
+        "sensor.shp_oven": power(700),
+        "sensor.shp_pump": power(18),
+        "sensor.shp_breaker": power(0),
+        "switch.shp_breaker": { state: "off" },
+    };
+
+    const toggle = (page: Page) => page.locator("electricity-switch-shp");
+    const floatingBar = (page: Page) => page.locator(".electricity-bar");
+    const layer = (page: Page) => page.locator("electricity-layer-shp");
+    const labels = (page: Page) => layer(page).locator(".power");
+    const detail = (page: Page) => page.locator("scalable-house-plan-detail");
+    const electricityOpen = (page: Page) => page.evaluate(() => (window as any).__shp.el._electricityView as boolean);
+    const serviceCalls = (page: Page) => page.evaluate(() => (window as any).__shp.calls.map((call: any) => call.args));
+    const historyView = (page: Page) => page.evaluate(() => window.history.state?.view);
+    const returnTimerRuns = (page: Page) => page.evaluate(() => (window as any).__shp.el._returnTimer !== undefined);
+
+    type FakeHelman = "older" | "failing" | "empty" | "tree";
+
+    async function installHelman(page: Page, helman: FakeHelman): Promise<void> {
+        await page.evaluate(({ helman, tree, light }) => {
+            const lookups: Record<string, () => Promise<unknown>> = {
+                failing: async () => { throw new Error("not ready"); },
+                empty: async () => ({ housePower: null, devices: [] }),
+                tree: async () => tree,
+            };
+            customElements.define("helman-entity-detail", class extends HTMLElement {
+                static entityIds = async () => new Set([light]);
+                static entityIdsByArea = async () => new Map();
+                static electricityTree = lookups[helman];
+            });
+        }, { helman, tree: TREE, light: LIGHT });
+    }
+
+    /** Open the plan with a fake Helman; without `helman` it is not installed. */
+    async function setupElectricity(
+        page: Page,
+        { helman = "tree", options, rooms = ROOMS }: { helman?: "missing" | FakeHelman; options?: object; rooms?: object[] } = {},
+    ): Promise<void> {
+        // Helman's real bundle registers the same tag
+        await page.route("**/helman_frontend/**", (route) => route.abort());
+        await setupPlan(page, { rooms, electricity_view: options });
+        // Minutes of the faked clock pass at once: the real answer to Home Assistant's ping would come
+        // too late, and it would reconnect and replace the card.
+        await page.evaluate(() => {
+            (document.querySelector("home-assistant") as any).hass.connection.ping = async () => {};
+        });
+        await push(page, STATES);
+        if (helman !== "missing") await installHelman(page, helman);
+        await idle(page);
+    }
+
+    async function setConfig(page: Page, electricityView: object): Promise<void> {
+        await page.evaluate((electricity_view) => {
+            const el = (window as any).__shp.el;
+            el.setConfig({ ...el.config, electricity_view });
+        }, electricityView);
+        await settle(page);
+    }
+
+    async function select(page: Page, button: "plan" | "electricity"): Promise<void> {
+        await toggle(page).locator(`.${button}`).click();
+        await settle(page);
+    }
+
+    /** The middle of a room's polygon in the electricity view, clear of the switch. */
+    async function roomCenter(page: Page, index: number): Promise<[number, number]> {
+        const box = (await layer(page).locator(".room").nth(index).boundingBox())!;
+        return [box.x + box.width / 2, box.y + box.height / 2];
+    }
+
+    async function tapRoom(page: Page, index: number): Promise<void> {
+        await page.mouse.click(...await roomCenter(page, index));
+        await settle(page);
+    }
+
+    /** The browser's back button. */
+    async function goBack(page: Page): Promise<void> {
+        await page.evaluate(async () => {
+            const popped = new Promise((resolve) => window.addEventListener("popstate", resolve, { once: true }));
+            window.history.back();
+            await popped;
+        });
+        await settle(page);
+    }
+
+    for (const helman of ["missing", "older", "failing", "empty"] as const) {
+        test(`no switch with Helman ${helman}`, async ({ page }) => {
+            await setupElectricity(page, { helman });
+            await expect(toggle(page)).toHaveCount(0);
+            await openDetail(page);
+            await expect(detail(page).locator(".header")).toBeVisible();
+            await expect(toggle(page)).toHaveCount(0);
+        });
+    }
+
+    test("position: hidden removes both switches and closes the view", async ({ page }) => {
+        await setupElectricity(page, { options: { position: "hidden" } });
+        await expect(toggle(page)).toHaveCount(0);
+        await openDetail(page);
+        await expect(toggle(page)).toHaveCount(0);
+        await closeDetail(page);
+
+        await setConfig(page, {});
+        await select(page, "electricity");
+        await expect(layer(page)).toHaveCount(1);
+        await floatingBar(page).locator(".shared-power").click();
+        await expect(page.locator("electricity-shared-shp")).toHaveCount(1);
+        await setConfig(page, { position: "hidden" });
+        await expect(layer(page)).toHaveCount(0);
+        expect(await returnTimerRuns(page)).toBe(false);
+
+        // Brought back by an option left empty, the view opens without the list
+        await setConfig(page, { position: null, limits: null });
+        await select(page, "electricity");
+        await expect(layer(page)).toHaveCount(1);
+        await expect(page.locator("electricity-shared-shp")).toHaveCount(0);
+    });
+
+    test("the switch sits in every corner with its offsets, and shows the house's power", async ({ page }) => {
+        await setupElectricity(page);
+        await expect(toggle(page)).toHaveText("1.6 kW");
+        const card = (await page.locator("scalable-house-plan").first().boundingBox())!;
+        const distances = async () => {
+            const box = (await toggle(page).boundingBox())!;
+            return {
+                left: (box.x - card.x) / card.width * 100,
+                right: (card.x + card.width - box.x - box.width) / card.width * 100,
+                top: (box.y - card.y) / card.height * 100,
+                bottom: (card.y + card.height - box.y - box.height) / card.height * 100,
+            };
+        };
+        const defaults = await distances();
+        expect(defaults.right).toBeCloseTo(2, 0);
+        expect(defaults.bottom).toBeCloseTo(3, 0);
+
+        // Also beside the shared power, which is on the inner side
+        await select(page, "electricity");
+        for (const vertical of ["top", "bottom"] as const) {
+            for (const horizontal of ["left", "right"] as const) {
+                await setConfig(page, { position: `${vertical}_${horizontal}`, offset_x: 10, offset_y: 20 });
+                const corner = await distances();
+                expect(corner[horizontal]).toBeCloseTo(10, 0);
+                expect(corner[vertical]).toBeCloseTo(20, 0);
+            }
+        }
+    });
+
+    test("the plan: colours, labels, dashboard rooms and the shared power", async ({ page }) => {
+        await setupElectricity(page);
+        const rooms = page.locator("scalable-house-plan-overview scalable-house-plan-room");
+        await expect(rooms).toHaveCount(3);
+        await expect(layer(page)).toHaveCount(0);
+
+        await select(page, "electricity");
+        // The normal elements are gone, the dashboard room stays with its element
+        await expect(rooms).toHaveCount(1);
+        await expect(rooms.locator("state-icon-shp")).toHaveCount(1);
+        await expect(layer(page).locator(".room")).toHaveCount(2);
+        await expect(labels(page)).toHaveText(["≈ 139 W"]);
+        await expect(labels(page).locator("ha-icon")).toHaveJSProperty("icon", "mdi:television");
+        await expect(layer(page).locator(".room").first()).toHaveAttribute("fill", "#ffc83d");
+        await expect(toggle(page)).toHaveText("1.6 kW");
+
+        const shared = floatingBar(page).locator(".shared-power");
+        await expect(shared).toContainText("18 W");
+        await shared.click();
+        const list = page.locator("electricity-shared-shp .device");
+        await expect(list).toHaveCount(1);
+        await expect(list).toContainText("pump");
+        await expect(list).toContainText(`${AREA_A}, ${AREA_B}`);
+        await page.locator("electricity-shared-shp .close").click();
+        await expect(list).toHaveCount(0);
+
+        await select(page, "plan");
+        await expect(rooms).toHaveCount(3);
+        await expect(rooms.first().locator("state-icon-shp")).toHaveCount(1);
+        await expect(layer(page)).toHaveCount(0);
+        await expect(shared).toHaveCount(0);
+    });
+
+    test("a room named \"Kids' room\" without power is hatched in its place", async ({ page }) => {
+        await setupElectricity(page);
+        await select(page, "electricity");
+
+        const hatch = layer(page).locator(".hatch");
+        await expect(hatch).toHaveCount(1);
+        await expect(layer(page).locator(".without-power ha-icon")).toHaveJSProperty("icon", "mdi:flash-off");
+        const [hatchBox, picture, label] = await Promise.all(
+            [hatch, page.locator("#overview-content > img"), layer(page).locator(".without-power")].map(async (l) => (await l.boundingBox())!));
+        const [scaleX, scaleY] = [picture.width / 1360, picture.height / 849];
+        expect(hatchBox.x - picture.x).toBeCloseTo(600 * scaleX, 0);
+        expect(hatchBox.y - picture.y).toBeCloseTo(100 * scaleY, 0);
+        expect(hatchBox.width).toBeCloseTo(300 * scaleX, 0);
+        expect(hatchBox.height).toBeCloseTo(300 * scaleY, 0);
+        // Scaled back: the icon keeps its proportions, in the middle of the room
+        expect(label.width).toBeCloseTo(label.height, 0);
+        expect(label.x + label.width / 2).toBeCloseTo(hatchBox.x + hatchBox.width / 2, 0);
+
+        // Its fill points to a pattern of the layer
+        const filledBy = await hatch.evaluate((el) =>
+            (el.getRootNode() as ShadowRoot).querySelector(el.getAttribute("fill")!.slice(4, -1))?.localName);
+        expect(filledBy).toBe("pattern");
+    });
+
+    test("changed limits change the colours", async ({ page }) => {
+        await setupElectricity(page, { options: { limits: [10, 100, 1000] } });
+        await select(page, "electricity");
+        const fill = () => layer(page).locator(".room").first().getAttribute("fill");
+        expect(await fill()).toBe("#ff9124");
+        await setConfig(page, { limits: [10, 20, 30] });
+        expect(await fill()).toBe("#ff5136");
+        await setConfig(page, { limits: [200, 300, 1000] });
+        expect(await fill()).toBe("transparent");
+        await expect(labels(page)).toHaveCount(0);
+    });
+
+    test("on a narrow card the label starts at the second limit, the colour does not", async ({ page }) => {
+        await page.setViewportSize({ width: 500, height: 800 });
+        await setupElectricity(page);
+        await select(page, "electricity");
+        await expect(layer(page).locator(".room").first()).toHaveAttribute("fill", "#ffc83d");
+        await expect(labels(page)).toHaveCount(0);
+        await setConfig(page, { limits: [50, 100, 1000] });
+        await expect(labels(page)).toHaveText(["≈ 139 W"]);
+    });
+
+    test("the view carries over into a room and back", async ({ page }) => {
+        await setupElectricity(page);
+        await select(page, "electricity");
+        await openDetail(page);
+        await expect(toggle(page)).toHaveCount(1);
+        await expect(toggle(page).locator(".electricity")).toHaveAttribute("aria-pressed", "true");
+        await expect(toggle(page)).toHaveText("≈ 139 W");
+        // Still the normal detail
+        await expect(detail(page).locator("state-icon-shp")).toHaveCount(1);
+        await closeDetail(page);
+        await expect(layer(page)).toHaveCount(1);
+
+        // Switched in the room, it is switched on the plan too
+        await openDetail(page);
+        await select(page, "plan");
+        await expect(detail(page)).toHaveCount(1);
+        await closeDetail(page);
+        await expect(layer(page)).toHaveCount(0);
+    });
+
+    test("a phone-wide room header keeps the back button, the badge and the switch inside", async ({ page }) => {
+        await page.setViewportSize({ width: 360, height: 740 });
+        await setupElectricity(page, { rooms: [{ ...ROOMS[0], name: "Children's bedroom upstairs" }, ...ROOMS.slice(1)] });
+        await select(page, "electricity");
+        await openDetail(page);
+        await expect(toggle(page)).toHaveText("≈ 139 W");
+        await push(page, { "sensor.shp_tv": power(1600) });
+        await idle(page);
+        await expect(toggle(page)).toHaveText("≈ 1.6 kW");
+
+        const card = (await page.locator("scalable-house-plan").first().boundingBox())!;
+        for (const part of [detail(page).locator(".back-button"), detail(page).locator(".entity-badge"),
+            toggle(page).locator(".plan"), toggle(page).locator(".electricity")]) {
+            const box = (await part.boundingBox())!;
+            expect(box.x).toBeGreaterThanOrEqual(card.x);
+            expect(box.x + box.width).toBeLessThanOrEqual(card.x + card.width);
+        }
+    });
+
+    test("the power is computed once per published hass, and only where it is shown", async ({ page }) => {
+        await setupElectricity(page);
+        // Every computation, of the whole model or of one room, reads the tree's devices once
+        await page.evaluate(() => {
+            const shp = (window as any).__shp;
+            const { devices } = shp.el._electricityTree;
+            Object.defineProperty(shp.el._electricityTree, "devices", { get: () => { shp.computations++; return devices; } });
+        });
+        const computations = async (action: () => Promise<void>) => {
+            await page.evaluate(() => { (window as any).__shp.computations = 0; });
+            await action();
+            return page.evaluate(() => (window as any).__shp.computations as number);
+        };
+        const publish = (watts: number) => async () => {
+            await push(page, { "sensor.shp_tv": power(watts) });
+            await idle(page);
+        };
+        const render = async () => {
+            await page.evaluate(() => (window as any).__shp.el.requestUpdate());
+            await settle(page);
+        };
+
+        // The normal plan computes nothing, a room its own power
+        expect(await computations(publish(100))).toBe(0);
+        expect(await computations(() => openDetail(page))).toBe(1);
+        await expect(toggle(page)).toHaveText("≈ 100 W");
+        expect(await computations(publish(80))).toBe(1);
+        await closeDetail(page);
+
+        expect(await computations(() => select(page, "electricity"))).toBe(1);
+        expect(await computations(render)).toBe(0);
+        expect(await computations(publish(60))).toBe(1);
+        await expect(labels(page)).toHaveText(["≈ 60 W"]);
+        expect(await computations(() => openDetail(page))).toBe(0);
+        expect(await computations(publish(70))).toBe(1);
+        await expect(toggle(page)).toHaveText("≈ 70 W");
+
+        // An open room without the switch
+        expect(await computations(async () => {
+            await setConfig(page, { position: "hidden" });
+            await publish(90)();
+        })).toBe(0);
+        await expect(detail(page)).toHaveCount(1);
+    });
+
+    test("tap and hold on a room make no service call", async ({ page }) => {
+        await setupElectricity(page);
+        const center = await (async () => {
+            await select(page, "electricity");
+            return roomCenter(page, 0);
+        })();
+        const hold = async () => {
+            await page.mouse.move(...center);
+            await page.mouse.down();
+            await page.clock.runFor(600);
+            await page.mouse.up();
+            await settle(page);
+        };
+
+        await hold();
+        await expect(detail(page)).toHaveCount(0);
+        await page.mouse.click(...center);
+        await settle(page);
+        await expect(detail(page)).toHaveCount(1);
+        expect(await serviceCalls(page)).toEqual([]);
+
+        // The same hold on the normal plan toggles the room's light
+        await closeDetail(page);
+        await select(page, "plan");
+        await hold();
+        expect(await serviceCalls(page)).toEqual([["light", "turn_on", { entity_id: LIGHT }]]);
+    });
+
+    test("a room with detail_view opens in this card from the electricity view only", async ({ page }) => {
+        const [usualRoom, clickableRoom, dashboardRoom] = ROOMS;
+        await setupElectricity(page, { rooms: [{ ...usualRoom, detail_view: DETAIL_VIEW }, clickableRoom, dashboardRoom] });
+        await select(page, "electricity");
+        const center = await roomCenter(page, 0);
+        // The second one has elements_clickable_on_overview too
+        for (const index of [0, 1]) {
+            await tapRoom(page, index);
+            await expect(detail(page)).toHaveCount(1);
+            expect(await historyView(page)).toBe("room-detail");
+            await closeDetail(page);
+        }
+        expect(await serviceCalls(page)).toEqual([]);
+
+        await select(page, "plan");
+        expect(page.url()).not.toContain(DETAIL_VIEW);
+        await page.mouse.click(...center);
+        await expect(page).toHaveURL(DETAIL_VIEW);
+        await expect(detail(page)).toHaveCount(0);
+    });
+
+    test("in Editor mode a tapped room stays open when the config changes", async ({ page }) => {
+        await page.route("**/helman_frontend/**", (route) => route.abort());
+        await openTestDashboard(page);
+        // Without elements, so that nothing in the preview can be switched
+        await provisionTestDashboard(page, buildDashboardConfig({ ...FIXTURE_CARD, rooms: ROOMS.map((room) => ({ ...room, entities: [] })) }));
+        await openTestDashboard(page);
+        await installHelman(page, "tree");
+        await enterDashboardEditMode(page);
+        await openCardEditor(page);
+
+        const editor = page.locator("scalable-house-plan-editor");
+        const preview = page.locator("hui-dialog-edit-card scalable-house-plan");
+        await editor.locator('.icon-button:has(ha-icon[icon="mdi:pencil"])').first().click();
+        await expect(preview.locator(".edit-mode-badge")).toHaveCount(1);
+        await preview.locator("electricity-switch-shp .electricity").click();
+        await preview.locator("electricity-layer-shp .room").first().click();
+        await expect(preview.locator("scalable-house-plan-detail")).toHaveCount(1);
+        expect(await editor.evaluate((el: any) => el._previewRoomIndex)).toBe(0);
+
+        await editor.evaluate((el: any) => el._configChanged());
+        await preview.evaluate((el: any) => el.updateComplete);
+        await expect(preview.locator("scalable-house-plan-detail")).toHaveCount(1);
+    });
+
+    test.describe("return to the normal plan", () => {
+        const MINUTE = 60_000;
+
+        test("from the plan, after the last touch; no timer in the normal view", async ({ page }) => {
+            await setupElectricity(page);
+            expect(await returnTimerRuns(page)).toBe(false);
+            await select(page, "electricity");
+            expect(await returnTimerRuns(page)).toBe(true);
+
+            await page.clock.runFor(1.5 * MINUTE);
+            await page.mouse.click(5, 5);
+            await page.clock.runFor(1.5 * MINUTE);
+            expect(await electricityOpen(page)).toBe(true);
+            await page.clock.runFor(0.6 * MINUTE);
+            expect(await electricityOpen(page)).toBe(false);
+            expect(await returnTimerRuns(page)).toBe(false);
+        });
+
+        test("from a room and from its entities, with the back button working afterwards", async ({ page }) => {
+            await setupElectricity(page, { options: { return_after: 1 } });
+            for (const entities of [false, true]) {
+                await select(page, "electricity");
+                await tapRoom(page, 0);
+                if (entities) {
+                    await page.evaluate(() => (window as any).__shp.el._openEntitiesView());
+                    await settle(page);
+                }
+                await page.clock.runFor(1.1 * MINUTE);
+                await settle(page);
+                await expect(detail(page)).toHaveCount(0);
+                await expect(layer(page)).toHaveCount(0);
+                expect(await electricityOpen(page)).toBe(false);
+                await expect.poll(() => historyView(page)).toBeUndefined();
+
+                // A room opened now closes with one press
+                await openDetail(page);
+                await goBack(page);
+                await expect(detail(page)).toHaveCount(0);
+                expect(await historyView(page)).toBeUndefined();
+            }
+        });
+
+        test("never with 0", async ({ page }) => {
+            await setupElectricity(page, { options: { return_after: 0 } });
+            await select(page, "electricity");
+            expect(await returnTimerRuns(page)).toBe(false);
+            await page.clock.runFor(60 * MINUTE);
+            expect(await electricityOpen(page)).toBe(true);
+        });
+
+        test("follows a changed return_after at once", async ({ page }) => {
+            await setupElectricity(page, { options: { return_after: 1 } });
+            await select(page, "electricity");
+            await setConfig(page, { return_after: 0 });
+            await page.clock.runFor(10 * MINUTE);
+            expect(await electricityOpen(page)).toBe(true);
+            await setConfig(page, { return_after: 1 });
+            await page.clock.runFor(1.1 * MINUTE);
+            expect(await electricityOpen(page)).toBe(false);
+        });
+
+        test("not in the editor", async ({ page }) => {
+            await setupElectricity(page);
+            await select(page, "electricity");
+            await page.evaluate(() => { (window as any).__shp.el.preview = true; });
+            await page.clock.runFor(10 * MINUTE);
+            expect(await electricityOpen(page)).toBe(true);
+        });
+
+        test("waits while Helman's detail is open", async ({ page }) => {
+            await setupElectricity(page);
+            await select(page, "electricity");
+            await tapRoom(page, 0);
+            await page.evaluate((entityId) => (window as any).__shp.el.shadowRoot.querySelector("scalable-house-plan-detail")
+                .dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true })), LIGHT);
+            await settle(page);
+            const helmanDetail = page.locator("helman-entity-detail");
+            await expect(helmanDetail).toHaveCount(1);
+            expect(await returnTimerRuns(page)).toBe(false);
+            await detail(page).locator(".room-name").click();
+            await page.clock.runFor(10 * MINUTE);
+            await expect(detail(page)).toHaveCount(1);
+
+            await helmanDetail.evaluate((el) => el.dispatchEvent(new CustomEvent("closed")));
+            await settle(page);
+            await page.clock.runFor(1.9 * MINUTE);
+            expect(await electricityOpen(page)).toBe(true);
+            await page.clock.runFor(0.2 * MINUTE);
+            expect(await electricityOpen(page)).toBe(false);
+        });
+
+        test("waits while a Home Assistant dialog covers the room", async ({ page }) => {
+            await setupElectricity(page);
+            await select(page, "electricity");
+            await tapRoom(page, 0);
+            // What Home Assistant does when it opens a dialog
+            await page.evaluate(() => window.history.pushState({ dialog: "ha-more-info-dialog" }, ""));
+            await page.clock.runFor(3 * MINUTE);
+            expect(await electricityOpen(page)).toBe(true);
+            await goBack(page);
+            expect(await historyView(page)).toBe("room-detail");
+            await page.clock.runFor(2 * MINUTE);
+            expect(await electricityOpen(page)).toBe(false);
+            await expect.poll(() => historyView(page)).toBeUndefined();
+        });
+
+        test("waits while a Home Assistant dialog covers the room's entities, which stay open under it", async ({ page }) => {
+            await setupElectricity(page);
+            const entities = page.locator("scalable-house-plan-entities");
+            await page.evaluate(() => window.history.replaceState({ plan: true }, ""));
+            await select(page, "electricity");
+            await tapRoom(page, 0);
+            await page.evaluate(() => (window as any).__shp.el._openEntitiesView());
+            await page.evaluate(() => window.history.pushState({ dialog: "ha-more-info-dialog" }, ""));
+            await page.clock.runFor(3 * MINUTE);
+            expect(await electricityOpen(page)).toBe(true);
+            await goBack(page);
+            expect(await historyView(page)).toBe("room-entities");
+            await expect(entities).toHaveCount(1);
+            await page.clock.runFor(2 * MINUTE);
+            expect(await electricityOpen(page)).toBe(false);
+            await expect(entities).toHaveCount(0);
+            // Back on the plan's own entry, with none of the room's left behind it
+            await expect.poll(() => page.evaluate(() => window.history.state?.plan)).toBe(true);
+        });
+    });
+});
+
 test.describe("Scalable House Plan - gate touch controls", () => {
     test.use({ hasTouch: true });
 
@@ -908,5 +1450,29 @@ test.describe("Scalable House Plan - realtime_updates editor switch", () => {
 
         const value = await editor.evaluate((el: any) => el._config.realtime_updates);
         expect(value).toBe(true);
+    });
+});
+
+test.describe("Scalable House Plan - electricity view editor", () => {
+    test("writes the electricity_view options", async ({ page }) => {
+        await openTestDashboard(page);
+        // Options left empty or incomplete in YAML show their defaults
+        await provisionTestDashboard(page, buildDashboardConfig({ ...CLEAN_CARD_CONFIG, electricity_view: { position: null, limits: [50] } }));
+        await openTestDashboard(page);
+        await enterDashboardEditMode(page);
+        await openCardEditor(page);
+
+        const editor = page.locator("scalable-house-plan-editor");
+        await editor.locator(".section-header").filter({ hasText: "Pohled na elektřinu" }).click();
+        const section = editor.locator(".electricity-view");
+        await section.getByText("Vlevo nahoře").click();
+        for (const option of ["offset_x", "offset_y", "return_after"]) {
+            await section.locator(`[data-option=${option}] input[type=number], [data-option=${option}] [role=spinbutton]`).first().fill("7");
+        }
+        await section.locator(".limits input").nth(1).fill("400");
+
+        await expect.poll(() => editor.evaluate((el: any) => el._config.electricity_view)).toEqual({
+            position: "top_left", offset_x: 7, offset_y: 7, return_after: 7, limits: [50, 400, 1000],
+        });
     });
 });

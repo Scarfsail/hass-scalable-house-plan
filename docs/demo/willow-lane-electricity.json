@@ -1,0 +1,48 @@
+{
+  "tree": {
+    "housePower": { "entityId": "sensor.house_power", "sign": 1 },
+    "devices": [
+      { "id": "ev_charger", "name": "EV charger", "icon": "mdi:ev-station", "powerEntityId": "sensor.ev_charger_power", "isEstimated": false, "switchEntityId": null, "coverEntityId": null, "areaIds": ["garage"], "countedAreaId": "garage", "isBreaker": false, "roomCircuit": [], "children": [] },
+      { "id": "heat_pump", "name": "Heat pump", "icon": "mdi:heat-pump", "powerEntityId": "sensor.heat_pump_power", "isEstimated": false, "switchEntityId": null, "coverEntityId": null, "areaIds": ["utility_room"], "countedAreaId": "utility_room", "isBreaker": false, "roomCircuit": [], "children": [] },
+      { "id": "washing_machine", "name": "Washing machine", "icon": "mdi:washing-machine", "powerEntityId": "sensor.washing_machine_power", "isEstimated": false, "switchEntityId": "switch.washing_machine", "coverEntityId": null, "areaIds": ["utility_room"], "countedAreaId": "utility_room", "isBreaker": false, "roomCircuit": [], "children": [] },
+      { "id": "breaker_kitchen_sockets", "name": "Kitchen sockets", "icon": "mdi:fuse", "powerEntityId": "sensor.breaker_kitchen_sockets_power", "isEstimated": false, "switchEntityId": "switch.breaker_kitchen_sockets", "coverEntityId": null, "areaIds": ["kitchen_dining"], "countedAreaId": "kitchen_dining", "isBreaker": true, "roomCircuit": ["sockets"], "children": [
+        { "id": "dishwasher", "name": "Dishwasher", "icon": "mdi:dishwasher", "powerEntityId": "sensor.dishwasher_power", "isEstimated": false, "switchEntityId": null, "coverEntityId": null, "areaIds": ["kitchen_dining"], "countedAreaId": "kitchen_dining", "isBreaker": false, "roomCircuit": [], "children": [] },
+        { "id": "fridge", "name": "Fridge", "icon": "mdi:fridge", "powerEntityId": "sensor.fridge_power", "isEstimated": false, "switchEntityId": null, "coverEntityId": null, "areaIds": ["kitchen_dining"], "countedAreaId": "kitchen_dining", "isBreaker": false, "roomCircuit": [], "children": [] }
+      ] },
+      { "id": "breaker_living_room_sockets", "name": "Living room sockets", "icon": "mdi:fuse", "powerEntityId": null, "isEstimated": false, "switchEntityId": "switch.breaker_living_room_sockets", "coverEntityId": null, "areaIds": ["living_room"], "countedAreaId": "living_room", "isBreaker": true, "roomCircuit": ["sockets"], "children": [
+        { "id": "tv", "name": "TV", "icon": "mdi:television", "powerEntityId": "sensor.tv_power", "isEstimated": true, "switchEntityId": null, "coverEntityId": null, "areaIds": ["living_room"], "countedAreaId": "living_room", "isBreaker": false, "roomCircuit": [], "children": [] },
+        { "id": "soundbar", "name": "Soundbar", "icon": "mdi:soundbar", "powerEntityId": "sensor.soundbar_power", "isEstimated": true, "switchEntityId": null, "coverEntityId": null, "areaIds": ["living_room"], "countedAreaId": "living_room", "isBreaker": false, "roomCircuit": [], "children": [] }
+      ] },
+      { "id": "breaker_office_sockets", "name": "Office sockets", "icon": "mdi:fuse", "powerEntityId": "sensor.office_power", "isEstimated": false, "switchEntityId": "switch.breaker_office_sockets", "coverEntityId": null, "areaIds": ["office"], "countedAreaId": "office", "isBreaker": true, "roomCircuit": ["sockets"], "children": [
+        { "id": "computer", "name": "Computer", "icon": "mdi:desktop-tower-monitor", "powerEntityId": "sensor.computer_power", "isEstimated": false, "switchEntityId": null, "coverEntityId": null, "areaIds": ["office"], "countedAreaId": "office", "isBreaker": false, "roomCircuit": [], "children": [] }
+      ] },
+      { "id": "breaker_lights", "name": "Lights", "icon": "mdi:fuse", "powerEntityId": "sensor.breaker_lights_power", "isEstimated": false, "switchEntityId": "switch.breaker_lights", "coverEntityId": null, "areaIds": ["kitchen_dining", "living_room", "hallway", "office"], "countedAreaId": null, "isBreaker": true, "roomCircuit": ["lights"], "children": [
+        { "id": "kitchen_ceiling", "name": "Kitchen ceiling", "icon": "mdi:lightbulb", "powerEntityId": "sensor.kitchen_ceiling_power", "isEstimated": true, "switchEntityId": "light.kitchen_ceiling", "coverEntityId": null, "areaIds": ["kitchen_dining"], "countedAreaId": "kitchen_dining", "isBreaker": false, "roomCircuit": [], "children": [] },
+        { "id": "floor_lamp", "name": "Floor lamp", "icon": "mdi:floor-lamp", "powerEntityId": "sensor.floor_lamp_power", "isEstimated": true, "switchEntityId": "light.living_room_floor_lamp", "coverEntityId": null, "areaIds": ["living_room"], "countedAreaId": "living_room", "isBreaker": false, "roomCircuit": [], "children": [] },
+        { "id": "hallway_light", "name": "Hallway light", "icon": "mdi:lightbulb", "powerEntityId": "sensor.hallway_light_power", "isEstimated": true, "switchEntityId": "light.hallway", "coverEntityId": null, "areaIds": ["hallway"], "countedAreaId": "hallway", "isBreaker": false, "roomCircuit": [], "children": [] }
+      ] },
+      { "id": "breaker_kids_room", "name": "Kids' room", "icon": "mdi:fuse", "powerEntityId": null, "isEstimated": false, "switchEntityId": "switch.breaker_kids_room", "coverEntityId": null, "areaIds": ["kids_room"], "countedAreaId": "kids_room", "isBreaker": true, "roomCircuit": ["lights", "sockets"], "children": [] },
+      { "id": "breaker_terrace_sockets", "name": "Terrace sockets", "icon": "mdi:fuse", "powerEntityId": null, "isEstimated": false, "switchEntityId": "switch.breaker_terrace_sockets", "coverEntityId": null, "areaIds": ["terrace"], "countedAreaId": "terrace", "isBreaker": true, "roomCircuit": ["sockets"], "children": [] }
+    ]
+  },
+  "entities": [
+    { "entity_id": "sensor.house_power", "name": "House power", "state": "10084", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
+    { "entity_id": "sensor.washing_machine_power", "name": "Washing machine power", "state": "420", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
+    { "entity_id": "sensor.breaker_kitchen_sockets_power", "name": "Kitchen sockets power", "state": "640", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
+    { "entity_id": "sensor.dishwasher_power", "name": "Dishwasher power", "state": "540", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
+    { "entity_id": "sensor.fridge_power", "name": "Fridge power", "state": "62", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
+    { "entity_id": "sensor.tv_power", "name": "TV power", "state": "112", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
+    { "entity_id": "sensor.soundbar_power", "name": "Soundbar power", "state": "15", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
+    { "entity_id": "sensor.computer_power", "name": "Computer power", "state": "148", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
+    { "entity_id": "sensor.breaker_lights_power", "name": "Lights power", "state": "61", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
+    { "entity_id": "sensor.kitchen_ceiling_power", "name": "Kitchen ceiling power", "state": "24", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
+    { "entity_id": "sensor.floor_lamp_power", "name": "Floor lamp power", "state": "12", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
+    { "entity_id": "sensor.hallway_light_power", "name": "Hallway light power", "state": "7", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
+    { "entity_id": "switch.breaker_kitchen_sockets", "name": "Kitchen sockets", "state": "on", "attributes": { "icon": "mdi:fuse" } },
+    { "entity_id": "switch.breaker_living_room_sockets", "name": "Living room sockets", "state": "on", "attributes": { "icon": "mdi:fuse" } },
+    { "entity_id": "switch.breaker_office_sockets", "name": "Office sockets", "state": "on", "attributes": { "icon": "mdi:fuse" } },
+    { "entity_id": "switch.breaker_lights", "name": "Lights", "state": "on", "attributes": { "icon": "mdi:fuse" } },
+    { "entity_id": "switch.breaker_kids_room", "name": "Kids' room", "state": "off", "attributes": { "icon": "mdi:fuse" } },
+    { "entity_id": "switch.breaker_terrace_sockets", "name": "Terrace sockets", "state": "off", "attributes": { "icon": "mdi:fuse" } }
+  ]
+}

@@ -27,8 +27,11 @@ export async function login(page: Page, username: string, password: string): Pro
 
 /** Navigate to the dedicated test dashboard and wait for the card to render. */
 export async function openTestDashboard(page: Page): Promise<void> {
-    await page.goto(`/${TEST_DASHBOARD_URL_PATH}`);
-    await page.locator("scalable-house-plan").first().waitFor({ state: "attached", timeout: 30_000 });
+    // A network change on the test machine can abort Home Assistant's own chunks or websocket, and it doesn't retry
+    await expect(async () => {
+        await page.goto(`/${TEST_DASHBOARD_URL_PATH}`);
+        await page.locator("scalable-house-plan").first().waitFor({ state: "attached", timeout: 10_000 });
+    }).toPass({ timeout: 40_000 });
 }
 
 /**

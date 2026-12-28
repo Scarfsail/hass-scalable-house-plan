@@ -46,6 +46,11 @@
     "control_cover": "Control",
     "power_energy": "Power & energy"
   },
+  "electricity": {
+    "normal_plan": "Normal plan",
+    "electricity_view": "Electricity view",
+    "shared": "Shared between rooms"
+  },
   "duration": {
     "week": "w"
   },
@@ -81,6 +86,21 @@
     "motion_delay_seconds": "Motion delay (seconds)",
     "show_idle_overlay": "Show idle room overlay",
     "show_border": "Show room borders",
+    "electricity_view": "Electricity view",
+    "electricity_view_helper": "Shown when Helman is installed.",
+    "electricity_position": "Position of the switch",
+    "top_left": "Top left",
+    "top_right": "Top right",
+    "bottom_left": "Bottom left",
+    "bottom_right": "Bottom right",
+    "electricity_offset_x": "Distance from the side",
+    "electricity_offset_y": "Distance from the top or bottom",
+    "electricity_return_after": "Return to the normal plan after",
+    "electricity_return_after_helper": "0 keeps the electricity view open.",
+    "electricity_limits": "Room colours from",
+    "yellow": "Yellow",
+    "orange": "Orange",
+    "red": "Red",
     "room_color": "Room colour (override)",
     "room_color_helper": "Overrides the dynamic colour. Leave empty for dynamic colours.",
     "disable_dynamic_color": "Disable dynamic colour",
