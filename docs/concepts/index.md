@@ -8,4 +8,4 @@ The ideas behind the card, one page each:
 - [Dynamic room colours](dynamic-colors.md): rooms that glow with motion and light.
 - [House-level element defaults](element-defaults.md): set an element type's options once for the whole house.
 - [Tap and hold actions](actions.md): what tapping and holding an element does.
-- [Electricity view](electricity-view.md): which rooms use power now, and which have none.
+- [Electricity view](electricity-view.md): which rooms use power now, which have none, and where a device is connected.

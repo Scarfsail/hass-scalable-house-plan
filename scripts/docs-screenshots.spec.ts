@@ -417,7 +417,8 @@ test("phone entities view", async ({ page }) => {
     await shoot("entities-phone", card(page));
 });
 
-test("electricity view", async ({ page }) => {
+/** The plan in the electricity view, with the made-up tree. */
+async function openElectricityView(page: Page): Promise<void> {
     // Helman's real bundle registers the same tag
     await page.route("**/helman_frontend/**", (route) => route.abort());
     await openPlan(page, DESKTOP, ELECTRICITY_DEMO);
@@ -431,7 +432,39 @@ test("electricity view", async ({ page }) => {
     await card(page).locator("electricity-switch-shp .electricity").click();
     await settle(page);
     await expectOnlyWillowLane(page, ELECTRICITY_DEMO);
+}
+
+test("electricity view", async ({ page }) => {
+    await openElectricityView(page);
     await shoot("electricity-view", card(page));
+});
+
+test("electricity view of a room", async ({ page }) => {
+    await openElectricityView(page);
+    await openRoom(page, "Living room");
+    await card(page).locator("electricity-room-shp .device[data-device-id=floor_lamp]").click();
+    await settle(page);
+    await shoot("electricity-room", card(page));
+});
+
+test("electricity view of a room with distribution boxes", async ({ page }) => {
+    await openElectricityView(page);
+    await openRoom(page, "Living room");
+    const panel = card(page).locator("electricity-panel-shp");
+    await panel.locator("button.box").first().click();
+    await panel.locator(".boxes button.box").first().click();
+    await settle(page);
+    await shoot("electricity-boxes", card(page));
+});
+
+test("what a breaker powers", async ({ page }) => {
+    await openElectricityView(page);
+    await openRoom(page, "Living room");
+    const panel = card(page).locator("electricity-panel-shp");
+    await panel.locator(".device[data-device-id=breaker_air_conditioning]").click();
+    await panel.locator(".show-on-plan").click();
+    await settle(page);
+    await shoot("electricity-on-plan", card(page));
 });
 
 async function openEditor(page: Page): Promise<Locator> {

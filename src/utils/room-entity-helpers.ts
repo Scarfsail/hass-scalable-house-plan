@@ -1,5 +1,5 @@
 import type { HomeAssistant } from "../../types/ha";
-import type { Room, EntityConfig } from "../cards/types";
+import type { Room, EntityConfig, ElementDefaultConfig, InfoBoxTypeConfig } from "../cards/types";
 import { getAreaEntities } from "./area-helpers";
 
 // Maximum nesting depth for group-shp elements to prevent infinite recursion
@@ -21,6 +21,20 @@ export function isGroupShp(entityConfig: EntityConfig): boolean {
 /** The control_entity (lock/cover) of a door/window element, if set */
 function getControlEntityId(entityConfig: EntityConfig): string | undefined {
     return typeof entityConfig === 'string' ? undefined : entityConfig.plan?.element?.control_entity;
+}
+
+/** The entity of an element placed on the plan, then its control_entity; none without a `plan` */
+export function getElementEntityIds(entityConfig: EntityConfig): string[] {
+    if (typeof entityConfig === 'string' || !entityConfig.plan) return [];
+    return [entityConfig.entity, getControlEntityId(entityConfig)].filter((id): id is string => !!id);
+}
+
+/** The entities of all elements placed on the plan, including elements within groups; the same one can be there again */
+export function getPlacedEntityIds(entities: EntityConfig[]): string[] {
+    return entities.flatMap((entityConfig) => [
+        ...getElementEntityIds(entityConfig),
+        ...(typeof entityConfig !== 'string' && isGroupShp(entityConfig) ? getPlacedEntityIds(entityConfig.plan!.element!.children ?? []) : []),
+    ]);
 }
 
 /**
@@ -280,6 +294,30 @@ export function getAllRoomEntityIds(
     });
     
     return Array.from(allEntityIds);
+}
+
+/**
+ * Get the climate entities listed in a room that its info box shows in the room detail.
+ * An info box is an element of the room, and its `types.climate` can hide them.
+ * 
+ * @param hass - HomeAssistant instance
+ * @param room - Room configuration
+ * @param elementDefaults - House-level element defaults, under the info box's own options
+ * @returns Array of climate entity IDs
+ */
+export function getInfoBoxClimateIds(
+    hass: HomeAssistant,
+    room: Room,
+    elementDefaults: ElementDefaultConfig[] = []
+): string[] {
+    const infoBoxType = 'custom:info-box-shp';
+    const defaults = elementDefaults.find(({ element }) => element?.type === infoBoxType)?.element.types?.climate;
+    const showsClimate = room.entities.some((cfg) => {
+        if (typeof cfg === 'string' || cfg.plan?.element?.type !== infoBoxType) return false;
+        const climate: InfoBoxTypeConfig = { ...defaults, ...cfg.plan.element.types?.climate };
+        return climate.visible_detail ?? climate.show ?? true;
+    });
+    return showsClimate ? getAllRoomEntityIds(hass, room, []).filter((entityId) => entityId.startsWith('climate.')) : [];
 }
 
 /**

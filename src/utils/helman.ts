@@ -16,13 +16,33 @@ export type RoomCircuit = "lights" | "sockets";
 export interface ElectricityTree {
     /** The house's raw reading × sign is its consumption; `null` without a house power sensor. */
     housePower: { entityId: string; sign: 1 | -1 } | null;
+    houseModeEntityId: string | null;
+    /** `option` is the mode's state of the house mode entity. */
+    houseModes: { id: string; option: string; name: string }[];
+    /** In chain order: a box is followed by the ones it feeds. */
+    boxes: ElectricityBox[];
     devices: ElectricityDevice[];
+}
+
+/** A distribution box. */
+export interface ElectricityBox {
+    id: string;
+    displayName: string;
+    areaId: string | null;
+    /** `backup_line`, `grid_line` or the id of another box. */
+    fedBy: string | null;
+    /** Whether it works in a power cut; `null` when that is not known. */
+    backedUp: boolean | null;
 }
 
 export interface ElectricityDevice {
     id: string;
     name: string;
     icon: string | null;
+    /** Everything that is this device, to match elements with. */
+    entityIds: string[];
+    /** The one that opens this device's detail; other entities may be shared with another device. */
+    detailEntityId: string;
     powerEntityId: string | null;
     /** The power is Helman's estimate, not a reading. */
     isEstimated: boolean;
@@ -31,8 +51,12 @@ export interface ElectricityDevice {
     areaIds: string[];
     /** The one of its areas its own power counts in. */
     countedAreaId: string | null;
+    /** The box of the top-level device, also for the devices under it. */
+    boxId: string | null;
     isBreaker: boolean;
     roomCircuit: RoomCircuit[];
+    /** Ids of the house modes that switch it off. */
+    offInModes: string[];
     children: ElectricityDevice[];
 }
 
