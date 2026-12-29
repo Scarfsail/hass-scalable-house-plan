@@ -113,7 +113,7 @@ A box counts what **its own breakers and devices** use, not the boxes it feeds, 
 
 *The breaker for lights is selected in the living room. It serves three more rooms, which are muted.*
 
-A tap on a device, a breaker or a box in the panel **selects** it and shows its way on the plan at once. A second tap unselects it. Neither switches anything. **Details** in the selected row opens the device's detail in Helman, or Home Assistant's more-info for a device that Helman doesn't know. Folding the list with the selected row unselects it.
+A tap on a device, a breaker or a box in the panel **selects** it and shows its way on the plan at once. A second tap unselects it. A tap on the round icon of a device or a breaker selects it and opens its detail in Helman, or Home Assistant's more-info for a device that Helman doesn't know. A box has no detail. None of these taps switches anything. Folding the list with the selected row unselects it.
 
 The selection **stays when you open another room**, return to the house or go Back, as long as the panel lists the selected device or box there, so you can compare one breaker between its rooms. Otherwise it is cleared. The folded devices of other rooms and the folded shared devices don't count as listed.
 

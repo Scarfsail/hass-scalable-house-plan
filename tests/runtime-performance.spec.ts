@@ -2211,23 +2211,40 @@ test.describe("Scalable House Plan - electricity view", () => {
                 const box = (await target.boundingBox())!;
                 await hold(page, box.x + box.width / 2, box.y + box.height / 2);
             }
+            // By coordinates, as the row's button covers them. The name starts right beside the tap area of the icon.
+            const [lamp, sub] = [row(page, "lamp"), boxRow(page, "tree", "sub")];
+            for (const [target, selectedRow] of [[lamp.locator(".name"), lamp], [lamp.locator(".value"), undefined], [sub.locator("ha-icon").first(), sub]] as const) {
+                const box = (await target.boundingBox())!;
+                await page.mouse.click(box.x + 2, box.y + box.height / 2);
+                await settle(page);
+                if (selectedRow) await expectSelected(page, selectedRow);
+                else await expect(selected(page)).toHaveCount(0);
+            }
             expect(await serviceCalls(page)).toEqual([]);
             await expect(page.locator("helman-entity-detail")).toHaveCount(0);
+
+            const deviceIcon = lamp.locator(".detail");
+            const box = (await deviceIcon.boundingBox())!;
+            await hold(page, box.x + box.width / 2, box.y + box.height / 2);
+            await tap(page, deviceIcon);
+            expect(await serviceCalls(page)).toEqual([]);
         });
 
-        test("Details opens Helman's detail and keeps the selection, also for the second of two that share a switch", async ({ page }) => {
+        test("a device's icon selects it and opens Helman's detail, also for the second of two that share a switch", async ({ page }) => {
             await openRoom(page);
             const helmanDetail = page.locator("helman-entity-detail");
             for (const id of ["second", "first", "lights"]) {
                 const height = (await row(page, id).boundingBox())!.height;
-                await tap(page, row(page, id));
-                expect((await row(page, id).boundingBox())!.height).toBe(height);
-                await tap(page, panel(page).locator(".details"));
-                await expect(helmanDetail).toHaveJSProperty("entityId", `sensor.shp_${id}`);
-                await expectSelected(page, row(page, id));
-                await helmanDetail.evaluate((el) => el.dispatchEvent(new CustomEvent("closed")));
-                await settle(page);
-                await expect(helmanDetail).toHaveCount(0);
+                // The second tap is on a selected row
+                for (let count = 0; count < 2; count++) {
+                    await tap(page, row(page, id).locator(".detail"));
+                    await expect(helmanDetail).toHaveJSProperty("entityId", `sensor.shp_${id}`);
+                    await helmanDetail.evaluate((el) => el.dispatchEvent(new CustomEvent("closed")));
+                    await settle(page);
+                    await expect(helmanDetail).toHaveCount(0);
+                    await expectSelected(page, row(page, id));
+                    expect((await row(page, id).boundingBox())!.height).toBe(height);
+                }
             }
         });
 

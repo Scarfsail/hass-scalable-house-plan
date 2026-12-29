@@ -50,4 +50,4 @@ When [Helman](https://github.com/Scarfsail/hass-helman) is installed, every more
 
 Helman also adds its devices to every room they serve, see [devices managed by Helman](rooms-and-areas.md#devices-managed-by-helman).
 
-In the [electricity view](electricity-view.md) neither a tap nor a hold on a coloured room or on a row of the panel ever switches anything: a tap opens the room or selects the device, and its detail opens from the **Details** button. Only the menu of the [house mode](electricity-view.md#the-house-mode) in the panel's title does. Rooms with `show_as_dashboard` keep their normal actions.
+In the [electricity view](electricity-view.md) neither a tap nor a hold on a coloured room or on a row of the panel ever switches anything: a tap opens the room or selects the device, and a tap on the device's round icon also opens its detail. Only the menu of the [house mode](electricity-view.md#the-house-mode) in the panel's title does. Rooms with `show_as_dashboard` keep their normal actions.
