@@ -16,6 +16,7 @@ import {
     type PowerTotal,
     type TreeSection,
 } from "../utils/electricity";
+import type { ElectricityDevice } from "../utils/helman";
 import { BOX_ICON, electricityStyles, getStatusText, renderDeviceIcon, renderGauge, renderPower, renderShareLine } from "./electricity-ui";
 
 /** Looks of the lines to the rows, the strongest first: the way to the selected row, the row's tone, the row that unfolds more. */
@@ -152,7 +153,7 @@ export class ElectricityTreeElement extends LitElement {
             border-top: var(--line);
         }
 
-        /* The whole row is the button, under Details */
+        /* The whole row is the button, under the icon that opens the detail */
         .select {
             display: flex;
             align-items: center;
@@ -167,6 +168,34 @@ export class ElectricityTreeElement extends LitElement {
             position: absolute;
             inset: 0;
             border-radius: inherit;
+        }
+
+        /* Takes the place of the icon alone; the tap area is as high as a usual row, up to the name */
+        .detail {
+            position: relative;
+            z-index: 1;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            width: 30px;
+            height: 30px;
+            margin: 0 -4px;
+            border-radius: 50%;
+            background: color-mix(in srgb, var(--tone-color) 20%, transparent);
+        }
+
+        .detail::after {
+            content: "";
+            position: absolute;
+            inset: -2px -8px -2px -4px;
+        }
+
+        /* A touch screen would keep it after a tap */
+        @media (hover: hover) {
+            .detail:hover {
+                background: color-mix(in srgb, var(--tone-color) 38%, transparent);
+            }
         }
 
         .on-way .name {
@@ -194,28 +223,6 @@ export class ElectricityTreeElement extends LitElement {
             border-radius: 0;
             outline: none;
             background: rgba(79, 195, 247, 0.2);
-        }
-
-        .end {
-            position: relative;
-            pointer-events: none;
-        }
-
-        /* Over the end of a long name, so that the row keeps its height */
-        .details {
-            position: absolute;
-            top: 50%;
-            right: 100%;
-            translate: 0 -50%;
-            margin-right: 10px;
-            padding: 0 12px;
-            border-radius: 999px;
-            background: #4fc3f7;
-            color: #0b2733;
-            font-size: 13px;
-            font-weight: 500;
-            line-height: 26px;
-            pointer-events: auto;
         }
     `];
 
@@ -290,6 +297,7 @@ export class ElectricityTreeElement extends LitElement {
         const { device, status, whole, notes } = node;
         const isSelected = this._isSelected("device", device.id);
         const under = this._getRowsUnder(node);
+        const detailsText = this._localize("electricity.details");
         return html`
             <div class="item ${device.isBreaker ? "breaker" : ""}">
                 ${lines}
@@ -298,19 +306,16 @@ export class ElectricityTreeElement extends LitElement {
                     data-device-id=${device.id}
                 >
                     ${renderGauge(status.power, this.electricity.house, this.limits, whole)}
-                    <button class="select" aria-pressed=${isSelected} @click=${() => this._select("device", device.id, isSelected)}>
+                    <button class="detail" title=${detailsText} aria-label="${detailsText}: ${device.name}" @click=${() => this._openDetails(device, isSelected)}>
                         ${renderDeviceIcon(this.hass, device)}
+                    </button>
+                    <button class="select" aria-pressed=${isSelected} @click=${() => this._select("device", device.id, isSelected)}>
                         <span class="text">
                             <span class="name">${device.name}</span>
                             ${notes.length > 0 ? html`<span class="note">${notes.map((note) => this._getNoteText(note)).join(" · ")}</span>` : nothing}
                         </span>
                     </button>
-                    <span class="end">
-                        ${isSelected ? html`
-                            <button class="details" @click=${() => this._openDetails(device.detailEntityId)}>${this._localize("electricity.details")}</button>
-                        ` : nothing}
-                        ${renderPower(getStatusText(status, this._localize), whole, this._localize)}
-                    </span>
+                    ${renderPower(getStatusText(status, this._localize), whole, this._localize)}
                 </div>
                 ${under.length > 0 ? html`<div class="under">${under.map(({ look, render }, index) => render(html`
                     <span class="line down ${getStrongestLook(under.slice(index))}"></span>
@@ -406,9 +411,10 @@ export class ElectricityTreeElement extends LitElement {
         this._unfolded = unfolded;
     }
 
-    /** The card opens Helman's detail for an entity that has one. */
-    private _openDetails(entityId: string) {
-        this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true }));
+    /** Selects the device too. The card opens Helman's detail for an entity that has one. */
+    private _openDetails({ id, detailEntityId }: ElectricityDevice, isSelected: boolean) {
+        if (!isSelected) this._select("device", id, isSelected);
+        this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: detailEntityId }, bubbles: true, composed: true }));
     }
 }
 
