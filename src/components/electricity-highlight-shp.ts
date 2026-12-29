@@ -9,7 +9,8 @@ import { BOX_ICON, renderDeviceIcon, toneStyles } from "./electricity-ui";
 const MARKER_PX = 38;
 /** From the middle of a marker to the arrow before it. */
 const MARKER_GAP_PX = 26;
-const ARROW_PX = 13;
+/** From a marker to a box drawn beside it: half a marker, a visible piece of the line, its arrow and the gap. */
+const BOX_DISTANCE_PX = 80;
 /** From one pulse of a line to the next. */
 const PULSE_SPACING_PX = 70;
 /** How fast the pulses move, px/s, by the level of the power. */
@@ -49,6 +50,12 @@ export class ElectricityHighlight extends LitElement {
             stroke: #4fc3f7;
         }
 
+        /* Powered too, but not the open room */
+        .room.muted {
+            fill: rgba(79, 195, 247, 0.25);
+            stroke-width: 1.5;
+        }
+
         .open-room {
             fill: none;
             stroke: white;
@@ -56,17 +63,29 @@ export class ElectricityHighlight extends LitElement {
 
         /* Lies along the x axis and is turned around its start */
         .line {
+            --line-color: #4fc3f7;
+            --beam: 3px;
+            --arrow: 13px;
             position: absolute;
             height: 5px;
             margin-top: -2.5px;
             transform-origin: 0 50%;
         }
 
+        .line.between-boxes {
+            --line-color: #b388ff;
+        }
+
+        .line.muted {
+            --beam: 1.5px;
+            --arrow: 9px;
+        }
+
         .beam {
             position: absolute;
-            inset: 0 ${ARROW_PX - 1}px 0 0;
+            inset: 0 calc(var(--arrow) - 1px) 0 0;
             overflow: hidden;
-            background: linear-gradient(#4fc3f7, #4fc3f7) center / 100% 3px no-repeat;
+            background: linear-gradient(var(--line-color), var(--line-color)) center / 100% var(--beam) no-repeat;
         }
 
         .arrow {
@@ -74,9 +93,9 @@ export class ElectricityHighlight extends LitElement {
             top: 50%;
             right: 0;
             translate: 0 -50%;
-            width: ${ARROW_PX}px;
-            height: ${ARROW_PX}px;
-            background: #4fc3f7;
+            width: var(--arrow);
+            height: var(--arrow);
+            background: var(--line-color);
             clip-path: polygon(0 0, 100% 50%, 0 100%);
         }
 
@@ -85,6 +104,12 @@ export class ElectricityHighlight extends LitElement {
             position: absolute;
             inset: 0 0 0 -${PULSE_SPACING_PX}px;
             background: repeating-linear-gradient(to right, transparent 0 ${PULSE_SPACING_PX - 26}px, white ${PULSE_SPACING_PX - 3}px, transparent ${PULSE_SPACING_PX}px);
+        }
+
+        .muted .pulses {
+            top: 1.5px;
+            bottom: 1.5px;
+            opacity: 0.6;
         }
 
         @media (prefers-reduced-motion: no-preference) {
@@ -118,6 +143,11 @@ export class ElectricityHighlight extends LitElement {
             --tone-color: white;
         }
 
+        .marker.muted {
+            --tone-color: #90a4ae;
+            border-color: #35748f;
+        }
+
         .marker.selected-device {
             border-radius: 50%;
         }
@@ -142,39 +172,72 @@ export class ElectricityHighlight extends LitElement {
         const { scaleX, scaleY } = this.scale;
         const width = this.size.width * scaleX;
         const height = this.size.height * scaleY;
-        const { rooms = [], lines = [], boxes = [], icon } = this.highlight ?? {};
-        const markers = icon ? [...boxes, icon] : boxes;
+        const { rooms = [], mutedRooms = [], lines = [], boxes = [], icon } = this.highlight ?? {};
+        const boxPlaces = this._placeBoxes(boxes, lines, icon?.point);
+        const iconPlace = icon && this._toScreen(icon.point);
+        /** A line starts at a box, and with an icon it ends there or at another box. */
+        const getPlace = (point: Point) => boxPlaces[boxes.findIndex((box) => isSamePoint(box.point, point))];
+        const getEnd = ({ to, isBetweenBoxes }: PathLine) => icon && !isBetweenBoxes ? iconPlace : getPlace(to);
+        // Under the lines to the open room
+        const mutedFirst = [...lines].sort((a, b) => Number(b.isMuted) - Number(a.isMuted));
         const dashboards = [...this.planRooms.keys()].filter((index) => this.planRooms[index].show_as_dashboard);
         return html`
             <div class="unscaled" style="width: ${width}px; height: ${height}px; transform: scale(${1 / scaleX}, ${1 / scaleY})">
                 ${svg`
                     <svg width=${width} height=${height} viewBox="0 0 ${width} ${height}">
-                        ${rooms.map((room) => this._renderRoom("room", room))}
+                        ${rooms.map((room) => this._renderRoom(mutedRooms.includes(room) ? "room muted" : "room", room))}
                         ${this.openRoomIndex === undefined ? nothing : this._renderRoom("open-room", this.openRoomIndex)}
-                        <clipPath id="markers">${markers.map((marker) => this._renderMarkerShape(marker.point, marker === icon))}</clipPath>
+                        <clipPath id="markers">${boxPlaces.map((place) => this._renderMarkerShape(place, false))}${iconPlace ? this._renderMarkerShape(iconPlace, true) : nothing}</clipPath>
                         <g clip-path="url(#markers)">${dashboards.map((index) => this._renderRoom("dashboard", index))}</g>
                     </svg>
                 `}
-                ${lines.map((line) => this._renderLine(line, markers.some(({ point }) => isSamePoint(point, line.to))))}
-                ${boxes.map((box) => this._renderMarker("box", box, html`<ha-icon icon=${BOX_ICON}></ha-icon>`))}
-                ${icon ? this._renderMarker(`selected-device ${icon.tone}`, icon, renderDeviceIcon(this.hass, icon.device)) : nothing}
+                ${mutedFirst.map((line) => this._renderLine(line, getPlace(line.from), getEnd(line)))}
+                ${boxes.map((box, index) => this._renderMarker(box.isMuted ? "box muted" : "box", boxPlaces[index], html`<ha-icon icon=${BOX_ICON}></ha-icon>`))}
+                ${icon ? this._renderMarker(`selected-device ${icon.tone}`, iconPlace!, renderDeviceIcon(this.hass, icon.device)) : nothing}
             </div>
         `;
     }
 
     // Private helper methods
+    /**
+     * Where the boxes are on the screen. One too close to the device's icon is beside it, so that the line
+     * between them shows: inside the plan, nearest to the box that feeds it (without one, to its own place), and
+     * not on or right beside another box.
+     */
+    private _placeBoxes(boxes: PlanHighlight["boxes"], lines: PathLine[], iconPoint?: Point): Point[] {
+        const places = boxes.map(({ point }) => this._toScreen(point));
+        if (!iconPoint) return places;
+        const icon = this._toScreen(iconPoint);
+        const max = this._toScreen({ x: this.size.width, y: this.size.height });
+        const half = MARKER_PX / 2;
+        const sides = [[-1, 0], [1, 0], [0, -1], [0, 1]]
+            .map(([x, y]) => ({ x: icon.x + x * BOX_DISTANCE_PX, y: icon.y + y * BOX_DISTANCE_PX }))
+            .filter(({ x, y }) => x >= half && y >= half && x <= max.x - half && y <= max.y - half);
+        boxes.forEach(({ point }, index) => {
+            if (getDistance(places[index], icon) >= BOX_DISTANCE_PX) return;
+            const from = lines.find(({ to, isBetweenBoxes }) => isBetweenBoxes && isSamePoint(to, point))?.from;
+            const feeding = from && places[boxes.findIndex((box) => isSamePoint(box.point, from))];
+            const towards = feeding ?? places[index];
+            const nearest = [...sides].sort((a, b) => getDistance(a, towards) - getDistance(b, towards));
+            const isFree = (side: Point) => places.every((place, other) => other === index || getDistance(place, side) >= BOX_DISTANCE_PX);
+            places[index] = nearest.find(isFree) ?? nearest[0] ?? places[index];
+        });
+        return places;
+    }
+
     private _renderRoom(className: string, index: number) {
         const { scaleX, scaleY } = this.scale;
         const points = this.planRooms[index].boundary.map(([x, y]) => `${x * scaleX},${y * scaleY}`).join(" ");
         return svg`<polygon class=${className} data-room-index=${index} points=${points} />`;
     }
 
-    private _renderLine({ from, to, level }: PathLine, endsAtMarker: boolean) {
-        const [start, end] = [this._toScreen(from), this._toScreen(to)];
+    /** Without a marker at its end it leads right to the point there. */
+    private _renderLine({ to, level, isBetweenBoxes, isMuted }: PathLine, start: Point, marker?: Point) {
+        const end = marker ?? this._toScreen(to);
         const [x, y] = [end.x - start.x, end.y - start.y];
-        const length = Math.max(0, Math.hypot(x, y) - (endsAtMarker ? MARKER_GAP_PX : 0));
+        const length = Math.max(0, Math.hypot(x, y) - (marker ? MARKER_GAP_PX : 0));
         return html`
-            <div class="line" style="left: ${start.x}px; top: ${start.y}px; width: ${length}px; transform: rotate(${Math.atan2(y, x)}rad)">
+            <div class="line ${isBetweenBoxes ? "between-boxes" : ""} ${isMuted ? "muted" : ""}" style="left: ${start.x}px; top: ${start.y}px; width: ${length}px; transform: rotate(${Math.atan2(y, x)}rad)">
                 <div class="beam">
                     ${level === undefined ? nothing : html`
                         <div class="pulses" style="animation-duration: ${PULSE_SPACING_PX / PULSE_SPEEDS[level]}s"></div>
@@ -185,13 +248,11 @@ export class ElectricityHighlight extends LitElement {
         `;
     }
 
-    private _renderMarker(className: string, { point }: { point: Point }, content: unknown) {
-        const { x, y } = this._toScreen(point);
+    private _renderMarker(className: string, { x, y }: Point, content: unknown) {
         return html`<div class="marker ${className}" style="left: ${x}px; top: ${y}px">${content}</div>`;
     }
 
-    private _renderMarkerShape(point: Point, isRound: boolean) {
-        const { x, y } = this._toScreen(point);
+    private _renderMarkerShape({ x, y }: Point, isRound: boolean) {
         const half = MARKER_PX / 2;
         return svg`<rect x=${x - half} y=${y - half} width=${MARKER_PX} height=${MARKER_PX} rx=${isRound ? half : 8} />`;
     }
@@ -199,4 +260,8 @@ export class ElectricityHighlight extends LitElement {
     private _toScreen({ x, y }: Point): Point {
         return { x: x * this.scale.scaleX, y: y * this.scale.scaleY };
     }
+}
+
+function getDistance(a: Point, b: Point): number {
+    return Math.hypot(a.x - b.x, a.y - b.y);
 }

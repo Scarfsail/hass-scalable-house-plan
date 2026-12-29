@@ -5,6 +5,7 @@ import { getLocalizeFunction, localizeCount, type LocalizeFunction } from "../lo
 import { getAreaName, getSortedAreaNames, shortenAreaNames } from "../utils/area-helpers";
 import {
     formatPower,
+    getShownWhole,
     getWayIds,
     type BoxReading,
     type DeviceNode,
@@ -12,9 +13,10 @@ import {
     type ElectricityList,
     type ElectricityModel,
     type ElectricitySelection,
+    type PowerTotal,
     type TreeSection,
 } from "../utils/electricity";
-import { BOX_ICON, electricityStyles, getStatusText, renderDeviceIcon, renderGauge } from "./electricity-ui";
+import { BOX_ICON, electricityStyles, getStatusText, renderDeviceIcon, renderGauge, renderPower, renderShareLine } from "./electricity-ui";
 
 /** Looks of the lines to the rows, the strongest first: the way to the selected row, the row's tone, the row that unfolds more. */
 const LINE_LOOKS = ["way", "using", "idle", "no_power", "off", "more"] as const;
@@ -38,7 +40,26 @@ export class ElectricityTreeElement extends LitElement {
         }
 
         .section + .section {
-            margin-top: 10px;
+            margin-top: 14px;
+        }
+
+        /* A distribution box, around what is in it */
+        .frame {
+            overflow: clip;
+            border: 1px solid color-mix(in srgb, var(--primary-text-color) 30%, transparent);
+            border-radius: 8px;
+        }
+
+        .frame:has(> .selected) {
+            border-color: #4fc3f7;
+        }
+
+        .frame > .item {
+            margin: 0 5px;
+        }
+
+        .frame > .item:last-child {
+            margin-bottom: 6px;
         }
 
         .heading {
@@ -49,6 +70,13 @@ export class ElectricityTreeElement extends LitElement {
 
         .heading .name {
             font-weight: 500;
+        }
+
+        .heading.box {
+            min-height: 43px;
+            padding: 4px 8px 7px;
+            border-bottom: none;
+            background: color-mix(in srgb, var(--primary-text-color) 8%, transparent);
         }
 
         .heading .backed-up {
@@ -63,7 +91,8 @@ export class ElectricityTreeElement extends LitElement {
             padding-top: var(--gap);
         }
 
-        .item.breaker {
+        .item.breaker,
+        .box + .item {
             --gap: 10px;
         }
 
@@ -160,6 +189,13 @@ export class ElectricityTreeElement extends LitElement {
             color: var(--primary-text-color);
         }
 
+        /* The frame has the outline */
+        .heading.selected {
+            border-radius: 0;
+            outline: none;
+            background: rgba(79, 195, 247, 0.2);
+        }
+
         .end {
             position: relative;
             pointer-events: none;
@@ -217,20 +253,21 @@ export class ElectricityTreeElement extends LitElement {
 
     // Render method
     render() {
-        return this.sections.map(({ heading, nodes }) => html`
-            <div class="section">
+        return this.sections.map(({ heading, roomPart, nodes }) => html`
+            <div class="section ${typeof heading === "object" ? "frame" : ""}">
                 ${heading === undefined ? nothing
                     : typeof heading === "string" ? html`<div class="row heading"><span class="name">${this._localize(`electricity.${heading}`)}</span></div>`
-                    : this._renderBox(heading, nodes)}
+                    : this._renderBox(heading, roomPart, nodes)}
                 ${nodes.map((node) => this._renderNode(node))}
             </div>
         `);
     }
 
     // Private helper methods
-    private _renderBox({ box, fedBy, isUnreachable }: BoxReading, nodes: DeviceNode[]) {
+    private _renderBox({ box, fedBy, isUnreachable, total }: BoxReading, roomPart: PowerTotal | undefined, nodes: DeviceNode[]) {
         const isSelected = this._isSelected("box", box.id);
         const isOnWay = nodes.some(({ device }) => this._wayIds.has(device.id));
+        const power = roomPart ?? total;
         const note = isUnreachable ? this._localize("electricity.box_unreachable")
             : fedBy ? this._localize("electricity.fed_by_box").replace("{box}", () => fedBy.box.displayName) : undefined;
         return html`
@@ -243,12 +280,14 @@ export class ElectricityTreeElement extends LitElement {
                     </span>
                 </button>
                 ${box.backedUp ? html`<ha-icon class="backed-up" icon="mdi:battery" title=${this._localize("electricity.backed_up")}></ha-icon>` : nothing}
+                ${renderPower(power ? formatPower(power) : "—", power ? getShownWhole(power, total) : undefined, this._localize)}
+                ${renderShareLine(power, total, this.electricity.house, this.limits)}
             </div>
         `;
     }
 
     private _renderNode(node: DeviceNode, lines: TemplateResult | typeof nothing = nothing): TemplateResult {
-        const { device, status, notes } = node;
+        const { device, status, whole, notes } = node;
         const isSelected = this._isSelected("device", device.id);
         const under = this._getRowsUnder(node);
         return html`
@@ -258,7 +297,7 @@ export class ElectricityTreeElement extends LitElement {
                     class="row device ${status.tone} ${this._wayIds.has(device.id) ? "on-way" : ""} ${isSelected ? "selected" : ""}"
                     data-device-id=${device.id}
                 >
-                    ${renderGauge(status.power, this.electricity.house, this.limits)}
+                    ${renderGauge(status.power, this.electricity.house, this.limits, whole)}
                     <button class="select" aria-pressed=${isSelected} @click=${() => this._select("device", device.id, isSelected)}>
                         ${renderDeviceIcon(this.hass, device)}
                         <span class="text">
@@ -270,7 +309,7 @@ export class ElectricityTreeElement extends LitElement {
                         ${isSelected ? html`
                             <button class="details" @click=${() => this._openDetails(device.detailEntityId)}>${this._localize("electricity.details")}</button>
                         ` : nothing}
-                        <span class="value">${getStatusText(status, this._localize)}</span>
+                        ${renderPower(getStatusText(status, this._localize), whole, this._localize)}
                     </span>
                 </div>
                 ${under.length > 0 ? html`<div class="under">${under.map(({ look, render }, index) => render(html`
@@ -288,7 +327,7 @@ export class ElectricityTreeElement extends LitElement {
             render: (lines) => this._renderNode(node, lines),
         });
         const rows = children.map(toRow);
-        if (otherThings) rows.push({ look: "using", render: (lines) => this._renderOtherThings(otherThings, lines) });
+        if (otherThings) rows.push({ look: otherThings.countedElsewhere === undefined ? "using" : "more", render: (lines) => this._renderOtherThings(otherThings, lines) });
         if (elsewhere) {
             rows.push({ look: "more", render: (lines) => this._renderMore(device.id, elsewhere, lines) });
             if (this._unfolded.has(device.id)) rows.push(...elsewhere.nodes.map(toRow));
@@ -297,14 +336,15 @@ export class ElectricityTreeElement extends LitElement {
     }
 
     private _renderOtherThings({ power, countedElsewhere }: NonNullable<DeviceNode["otherThings"]>, lines: TemplateResult) {
-        const note = countedElsewhere === undefined ? undefined
+        const isCountedHere = countedElsewhere === undefined;
+        const note = isCountedHere ? undefined
             : countedElsewhere === null ? this._localize("electricity.room_unknown")
             : this._localize("electricity.counted_in").replace("{room}", () => getAreaName(this.hass, countedElsewhere) ?? countedElsewhere);
         return html`
             <div class="item">
                 ${lines}
-                <div class="row other-things using">
-                    ${renderGauge(power, this.electricity.house, this.limits)}
+                <div class="row other-things ${isCountedHere ? "using" : "off"}">
+                    ${isCountedHere ? renderGauge(power, this.electricity.house, this.limits) : renderGauge(null, this.electricity.house, this.limits, power)}
                     <ha-icon icon="mdi:power-plug"></ha-icon>
                     <span class="text">
                         <span class="name">${this._localize("electricity.other_things")}</span>

@@ -17,8 +17,8 @@ export interface ElectricityTree {
     /** The house's raw reading × sign is its consumption; `null` without a house power sensor. */
     housePower: { entityId: string; sign: 1 | -1 } | null;
     houseModeEntityId: string | null;
-    /** `option` is the mode's state of the house mode entity. */
-    houseModes: { id: string; option: string; name: string }[];
+    /** `option` is the mode's state of the house mode entity, `color` any CSS colour. Older Helman versions have no icons and colours. */
+    houseModes: { id: string; option: string; name: string; icon?: string; color?: string }[];
     /** In chain order: a box is followed by the ones it feeds. */
     boxes: ElectricityBox[];
     devices: ElectricityDevice[];

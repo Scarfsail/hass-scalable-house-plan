@@ -67,6 +67,24 @@ export const electricityStyles = [toneStyles, css`
         opacity: 0.35;
     }
 
+    /* At the bottom of a box's heading and of the open room's title */
+    .share-line {
+        position: absolute;
+        inset: auto 0 0;
+        height: 3px;
+        background: color-mix(in srgb, var(--primary-text-color) 20%, transparent);
+    }
+
+    .share {
+        position: absolute;
+        inset: 0 auto 0 0;
+    }
+
+    .gauge.neutral,
+    .share.neutral {
+        background: var(--secondary-text-color);
+    }
+
     .text {
         flex: 1;
         min-width: 0;
@@ -85,9 +103,24 @@ export const electricityStyles = [toneStyles, css`
         line-height: 14px;
     }
 
+    .power {
+        display: flex;
+        flex-direction: column;
+        flex-shrink: 0;
+        align-items: flex-end;
+        white-space: nowrap;
+    }
+
     .value {
         font-weight: 500;
+        line-height: 18px;
         white-space: nowrap;
+    }
+
+    .whole {
+        color: var(--secondary-text-color);
+        font-size: 12px;
+        line-height: 14px;
     }
 
     .off .name,
@@ -110,11 +143,34 @@ export function renderDeviceIcon(hass: HomeAssistant, device: ElectricityDevice)
         : html`<ha-icon icon=${device.icon ?? DEFAULT_DEVICE_ICON}></ha-icon>`;
 }
 
-/** Behind a row: its part of the house's power. */
-export function renderGauge(power: PowerTotal | null, house: PowerTotal | undefined, limits: number[]) {
-    const share = getHouseShare(power, house);
-    return share === undefined ? nothing
-        : html`<span class="gauge" style="width: ${share * 100}%; background: ${getPowerColor(power!.power, limits)}"></span>`;
+/** Behind a row: its part of the house's power, over the `whole` it is a part of. */
+export function renderGauge(power: PowerTotal | null, house: PowerTotal | undefined, limits: number[], whole: PowerTotal | null = null) {
+    return renderShares("gauge", power, whole, house, limits);
+}
+
+/** The same as a line, on a track as long as the house's power; none while that is not known. */
+export function renderShareLine(part: PowerTotal | null, whole: PowerTotal | null, house: PowerTotal | undefined, limits: number[]) {
+    return house && house.power > 0 ? html`<span class="share-line">${renderShares("share", part, whole, house, limits)}</span>` : nothing;
+}
+
+/** The whole in grey, and over it the part in the colour of its power. */
+function renderShares(className: string, part: PowerTotal | null, whole: PowerTotal | null, house: PowerTotal | undefined, limits: number[]) {
+    const [partShare, wholeShare] = [getHouseShare(part, house), getHouseShare(whole, house)];
+    return html`
+        ${wholeShare === undefined ? nothing : html`<span class="${className} neutral" style="width: ${wholeShare * 100}%"></span>`}
+        ${partShare === undefined ? nothing
+            : html`<span class=${className} style="width: ${partShare * 100}%; background: ${getPowerColor(part!.power, limits)}"></span>`}
+    `;
+}
+
+/** A value, and under it the whole it is a part of. */
+export function renderPower(value: string, whole: PowerTotal | undefined, localize: LocalizeFunction, className = "value") {
+    return html`
+        <span class="power">
+            <span class=${className}>${value}</span>
+            ${whole ? html`<span class="whole">${localize("electricity.of_total").replace("{power}", () => formatPower(whole))}</span>` : nothing}
+        </span>
+    `;
 }
 
 export function getStatusText({ text, power }: DeviceStatus, localize: LocalizeFunction): string {
