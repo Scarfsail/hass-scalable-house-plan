@@ -11,6 +11,7 @@ import {
     getBoxSections,
     getRoomsByPower,
     getSharedNodes,
+    getShownWhole,
     type BoxReading,
     type ElectricityList,
     type ElectricityModel,
@@ -18,7 +19,7 @@ import {
     type RoomTree,
     type TreeSection,
 } from "../utils/electricity";
-import { electricityStyles, renderGauge } from "./electricity-ui";
+import { electricityStyles, renderGauge, renderPower, renderShareLine } from "./electricity-ui";
 import "./electricity-tree-shp";
 
 /** Beside the plan: the house's rooms by power and its distribution boxes, or the devices of one room. */
@@ -47,24 +48,53 @@ export class ElectricityPanel extends LitElement {
             gap: 8px;
             box-sizing: border-box;
             min-height: var(--electricity-header-height);
-            padding: 0 6px;
+            /* Keeps a long name off the share line, two lines of it fit in the height */
+            padding: 8px 6px;
             background: var(--card-background-color);
         }
 
-        .title {
-            flex: 1;
-            min-width: 0;
+        /* Over the whole panel */
+        .header .share-line {
+            inset-inline: -10px;
         }
 
         .room-name {
+            flex: 1;
+            min-width: 0;
             font-size: 18px;
             font-weight: 500;
+            line-height: 22px;
             overflow-wrap: anywhere;
+        }
+
+        /* The house's, without the cross before it: a long name of the house mode is cut instead */
+        .room-name:first-child {
+            flex: 1 0 auto;
         }
 
         .total {
             font-size: 22px;
             font-weight: 500;
+            line-height: 26px;
+        }
+
+        .house-mode {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+            padding: 6px 8px 6px 12px;
+            border: 1px solid color-mix(in srgb, var(--tone-color, var(--secondary-text-color)) 60%, transparent);
+            border-radius: 999px;
+            background: color-mix(in srgb, var(--tone-color, var(--secondary-text-color)) 15%, transparent);
+            font-size: 14px;
+            font-weight: 500;
+            --mdc-icon-size: 20px;
+        }
+
+        .house-mode span {
+            overflow: hidden;
+            text-overflow: ellipsis;
             white-space: nowrap;
         }
 
@@ -81,6 +111,10 @@ export class ElectricityPanel extends LitElement {
 
         .list > .label {
             padding: 10px 6px 6px;
+        }
+
+        .tree {
+            margin-top: 12px;
         }
     `];
 
@@ -116,18 +150,20 @@ export class ElectricityPanel extends LitElement {
     render() {
         const { roomIndex, electricity } = this;
         const total = roomIndex === undefined ? electricity.house : electricity.rooms[roomIndex]?.total;
+        const power = total ? renderPower(formatPower(total), getShownWhole(total, electricity.house), this._localize, "total") : nothing;
         return html`
             <div class="header">
-                <div class="title">
-                    ${total ? html`<div class="label">${this._localize("electricity.uses_now")}</div>` : nothing}
-                    <div class="room-name">${roomIndex === undefined
-                        ? this._localize("electricity.house") : getRoomName(this.hass, this.config.rooms[roomIndex])}</div>
-                </div>
-                ${total ? html`<div class="total">${formatPower(total)}</div>` : nothing}
-                ${roomIndex === undefined ? nothing : html`
+                ${roomIndex === undefined ? html`
+                    <div class="room-name">${this._localize("electricity.house")}</div>
+                    ${this._renderHouseMode()}
+                    ${power}
+                ` : html`
                     <button class="close" title=${this._localize("electricity.show_house")} @click=${this.onCloseRoom}>
                         <ha-icon icon="mdi:close"></ha-icon>
                     </button>
+                    <div class="room-name">${getRoomName(this.hass, this.config.rooms[roomIndex])}</div>
+                    ${power}
+                    ${total ? renderShareLine(total, null, electricity.house, this.limits) : nothing}
                 `}
             </div>
             ${this._tree ? this._renderRoom(this._tree) : this._renderHouse()}
@@ -135,6 +171,29 @@ export class ElectricityPanel extends LitElement {
     }
 
     // Private helper methods
+    /** A button with the current house mode, which opens a menu with all of them. */
+    private _renderHouseMode() {
+        const { houseMode, houseModes } = this.electricity;
+        if (!houseMode || houseModes.length < 2) return nothing;
+        // The colour of the mode's icon, and of the button
+        const getStyle = ({ color }: typeof houseMode) => color ? `--tone-color: ${color}` : nothing;
+        return html`
+            <ha-dropdown placement="bottom-end" @wa-select=${this._selectHouseMode}>
+                <button class="house-mode" slot="trigger" title=${this._localize("electricity.house_mode")} style=${getStyle(houseMode)}>
+                    ${houseMode.icon ? html`<ha-icon icon=${houseMode.icon}></ha-icon>` : nothing}
+                    <span>${houseMode.name}</span>
+                    <ha-icon icon="mdi:menu-down"></ha-icon>
+                </button>
+                ${houseModes.map((mode) => html`
+                    <ha-dropdown-item .value=${mode.option} ?selected=${mode === houseMode}>
+                        ${mode.name}
+                        ${mode.icon ? html`<ha-icon slot="icon" icon=${mode.icon} style=${getStyle(mode)}></ha-icon>` : nothing}
+                    </ha-dropdown-item>
+                `)}
+            </ha-dropdown>
+        `;
+    }
+
     private _renderHouse() {
         const { rooms, shared, boxes } = this.electricity;
         return html`
@@ -195,6 +254,12 @@ export class ElectricityPanel extends LitElement {
             ></electricity-tree-shp>
         `;
     }
+
+    private _selectHouseMode = ({ detail }: CustomEvent<{ item: { value: string } }>) => {
+        const option = detail.item.value;
+        if (option === this.electricity.houseMode?.option) return;
+        this.hass.callService("select", "select_option", { entity_id: this.electricity.houseModeEntityId, option });
+    };
 
     private _toggleShared = () => {
         this._isSharedUnfolded = !this._isSharedUnfolded;

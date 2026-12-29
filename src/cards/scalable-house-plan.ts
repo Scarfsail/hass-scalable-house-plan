@@ -16,6 +16,7 @@ import {
     getAreaPower,
     getElectricityViewOptions,
     getHousePower,
+    keepSelection,
     type ElectricityModel,
     type ElectricitySelection,
     type PlanHighlight,
@@ -335,7 +336,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         // A room opened in the panel is gone, or another one is in its place
         if (this._electricityRooms.some(({ index }) =>
             !this.config!.rooms[index] || this.config!.rooms[index].area !== previousRooms![index].area)) {
-            this._setElectricityRooms([]);
+            this._electricityRooms = [];
         }
         this._electricityOptions = getElectricityViewOptions(config.electricity_view);
         if (this._electricityOptions.position === 'hidden') {
@@ -410,7 +411,11 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         if (isModelChanged) {
             this._electricity = computeElectricity(this._electricityTree!, this._hass!.states, this.config!.rooms);
         }
-        if (isModelChanged || changedProperties.has('_selection')) {
+        const isRoomChanged = changedProperties.has('_electricityRooms');
+        if (isRoomChanged && this._selection) {
+            this._selection = keepSelection(this._electricity!, this._hass!, this.config!, this._selection, this._electricityRoomIndex);
+        }
+        if (isModelChanged || isRoomChanged || changedProperties.has('_selection')) {
             this._highlight = this._selection && computeHighlight(
                 this._electricity!, this._hass!, this.config!, this._electricityOptions.limits, this._selection, this._electricityRoomIndex);
         }
@@ -600,8 +605,8 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     }
 
     private _renderElectricityPanel(electricity: ElectricityModel) {
-        // Another room starts folded and at the top
-        return keyed(this._electricityRoomIndex, html`
+        // Another room starts folded and at the top, also the same one opened again
+        return keyed(this._electricityEntry, html`
             <electricity-panel-shp
                 .hass=${this._hass}
                 .electricity=${electricity}
@@ -679,8 +684,12 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         this._selection = selection;
     };
 
+    private get _electricityEntry(): { index: number; entry: number } | undefined {
+        return this._electricityRooms[this._electricityRooms.length - 1];
+    }
+
     private get _electricityRoomIndex(): number | undefined {
-        return this._electricityRooms[this._electricityRooms.length - 1]?.index;
+        return this._electricityEntry?.index;
     }
 
     /** Opens a room in the electricity panel; the open one closes. */
@@ -697,7 +706,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     private _closeElectricityRoom = () => {
         this._flushHass();
         this._leaveHistoryEntries();
-        this._setElectricityRooms([]);
+        this._electricityRooms = [];
     };
 
     /** Adds the room that the current history entry belongs to; without history, in edit mode, it replaces the open one. */
@@ -705,12 +714,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         const { cardEntries: entry = 0 } = window.history.state ?? {};
         // After another view of the dashboard the card is shown again with its rooms, but their entries are no longer under this one
         const previous = this._isEditMode() ? [] : this._electricityRooms.map((room) => ({ ...room, entry: Math.min(room.entry, entry - 1) }));
-        this._setElectricityRooms([...previous, { index, entry }]);
-    }
-
-    private _setElectricityRooms(rooms: { index: number; entry: number }[]) {
-        this._electricityRooms = rooms;
-        this._selection = undefined;
+        this._electricityRooms = [...previous, { index, entry }];
     }
 
     /** The room's power: from the model in the electricity view, else only this room's sum. None without the switch. */
@@ -859,7 +863,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         // Going back from a room in the electricity panel -> the one opened before it, or the house
         const rooms = this._electricityRooms.filter(({ entry }) => entry <= (currentState?.cardEntries ?? 0));
         if (rooms.length < this._electricityRooms.length) {
-            this._setElectricityRooms(rooms);
+            this._electricityRooms = rooms;
         }
     };
 

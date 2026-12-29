@@ -1,8 +1,13 @@
 {
   "tree": {
     "housePower": { "entityId": "sensor.house_power", "sign": 1 },
-    "houseModeEntityId": null,
-    "houseModes": [],
+    "houseModeEntityId": "select.house_mode",
+    "houseModes": [
+      { "id": "normal", "option": "Normal", "name": "Normal", "icon": "mdi:home", "color": "#a78bfa" },
+      { "id": "night", "option": "Night", "name": "Night", "icon": "mdi:weather-night", "color": "#6ea0ff" },
+      { "id": "away", "option": "Away", "name": "Away", "icon": "mdi:home-export-outline", "color": "#2ec4a6" },
+      { "id": "vacation", "option": "Vacation", "name": "Vacation", "icon": "mdi:beach", "color": "#ff8a3d" }
+    ],
     "boxes": [
       { "id": "utility_backed_up", "displayName": "Utility room, backed up", "areaId": "utility_room", "fedBy": "backup_line", "backedUp": true },
       { "id": "garage", "displayName": "Garage, backed up", "areaId": "garage", "fedBy": "utility_backed_up", "backedUp": true },
@@ -40,6 +45,7 @@
     ]
   },
   "entities": [
+    { "entity_id": "select.house_mode", "name": "House mode", "state": "Night", "attributes": { "options": ["Normal", "Night", "Away", "Vacation"] } },
     { "entity_id": "sensor.house_power", "name": "House power", "state": "10120", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
     { "entity_id": "sensor.washing_machine_power", "name": "Washing machine power", "state": "420", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
     { "entity_id": "sensor.breaker_kitchen_sockets_power", "name": "Kitchen sockets power", "state": "640", "attributes": { "device_class": "power", "state_class": "measurement", "unit_of_measurement": "W" } },
