@@ -1,7 +1,9 @@
 import type { HomeAssistant } from "../../types/ha";
-import type { ElectricityViewConfig, ElementDefaultConfig, PlanConfig, Room } from "../cards/types";
+import type { ElectricityViewConfig, ElementDefaultConfig, EntityConfig, Room } from "../cards/types";
+import { getIconCenter, type Point } from "./element-position";
 import { entityDisplayName } from "./entity-name";
 import type { ElectricityBox, ElectricityDevice, ElectricityTree, RoomCircuit } from "./helman";
+import { calculatePolygonLabelPoint } from "./room-color-helpers";
 import { getElementEntityIds, getInfoBoxClimateIds, getPlacedEntityIds } from "./room-entity-helpers";
 import { shortenNumberAndAddPrefixUnits } from "./shortenNumberAndAddPrefixUnits";
 
@@ -31,9 +33,6 @@ const USING_FROM_W = 1;
 
 const ROOM_CIRCUITS: RoomCircuit[] = ["lights", "sockets"];
 
-/** The supply lines that can feed a distribution box, besides another box. */
-const SUPPLY_LINES = ["backup_line", "grid_line"] as const;
-
 /** What is listed in a room's tree although Helman doesn't know it. */
 const POWERED_DOMAINS = ["light", "switch", "fan", "climate", "media_player"];
 
@@ -52,6 +51,8 @@ export interface DeviceReading {
     power: number | null;
     /** What it uses itself, beyond the devices under it; `null` for a parent without a power sensor. */
     ownPower: number | null;
+    /** The same without what a meter behind a cut still reads: 0 in the states Cut and No power, and not taken off those above. */
+    livePower: number;
     parent?: DeviceReading;
     children: DeviceReading[];
 }
@@ -62,11 +63,8 @@ export interface BoxReading {
     roomIndex?: number;
     /** All its breakers are unreachable and nothing in it uses power. That may be a fault too, so never "off". */
     isUnreachable: boolean;
-    breakerCount: number;
-    /** Of its own devices, without the boxes it feeds. */
-    total: PowerTotal;
-    /** The line or the box that feeds it. */
-    fedBy?: (typeof SUPPLY_LINES)[number] | BoxReading;
+    /** The box that feeds it; `undefined` when a supply line does. */
+    fedBy?: BoxReading;
     feeds: BoxReading[];
 }
 
@@ -80,6 +78,8 @@ export interface RoomElectricity {
 }
 
 export interface ElectricityModel {
+    /** The house's consumption; `undefined` without a reading. */
+    house?: PowerTotal;
     /** Every device, parents before their children. */
     devices: DeviceReading[];
     /** By room index; `undefined` for a room without an area. */
@@ -91,11 +91,11 @@ export interface ElectricityModel {
     houseMode?: ElectricityTree["houseModes"][number];
 }
 
-/** What a device's row and its icon show: a word, or the power, which is `null` when it is not known. */
+/** What a device's row shows: a word, or the power, which is `null` when it is not known. The tone is its colour. */
 export interface DeviceStatus {
     text: "on" | "off" | "no_power" | "unreachable" | "power";
     power: PowerTotal | null;
-    tone: "using" | "on" | "warning" | "muted";
+    tone: "using" | "idle" | "off" | "no_power";
 }
 
 /** What is under a device's name. */
@@ -103,7 +103,7 @@ export type DeviceNote =
     | { type: "own_breaker" | "smart_plug" | "not_reachable" }
     | { type: "off_in_mode"; mode: string }
     | { type: "rooms"; areaIds: string[] }
-    | { type: "feeds"; power: PowerTotal | null; roomCount: number };
+    | { type: "feeds"; roomCount: number };
 
 /** A row of the tree, with what is under it. */
 export interface DeviceNode {
@@ -122,46 +122,44 @@ export interface DeviceNode {
 }
 
 export interface TreeSection {
-    heading: BoxReading | "no_box" | "not_in_helman";
+    /** The devices shared between rooms have none. */
+    heading?: BoxReading | "no_box" | "not_in_helman";
     nodes: DeviceNode[];
 }
 
-/** An element of the room that belongs to a device. */
-export interface PlacedDevice {
-    plan: PlanConfig;
-    device: ElectricityDevice;
-    status: DeviceStatus;
-    /** All devices that share its entity, `device` first. */
-    deviceIds: string[];
-}
-
 export interface RoomTree {
-    /** The room's devices with nothing under them; those in an unknown state are in none. */
-    counts: Record<"using" | "idle" | "without_power" | "unreachable", number>;
     sections: TreeSection[];
-    /** The boxes in the room, with their devices from all rooms. */
-    boxes: { reading: BoxReading; nodes: DeviceNode[] }[];
-    placed: PlacedDevice[];
+    /** The boxes in the room. */
+    boxes: BoxReading[];
 }
 
-/** The selected row. `boxId` is set in the list of a box in the room, where the same device can be again. */
-export interface DeviceSelection {
-    deviceId: string;
-    boxId?: string;
+/** The lists of the panel. The same device or box can be in several at once, a box in the tree is a heading. */
+export type ElectricityList = "tree" | "boxes" | "shared";
+
+/** The selected row, and the list it was tapped in. */
+export interface ElectricitySelection {
+    type: "device" | "box";
+    id: string;
+    list: ElectricityList;
 }
 
-/** The breaker or box shown on the plan. */
-export type PlanTarget = { deviceId: string } | { boxId: string };
+/** A line from a box to another one, to a room or to the selected device, in the picture's pixels. */
+export interface PathLine {
+    from: Point;
+    to: Point;
+    /** The level (0 to 3) of the power that flows through it; none when nothing does. */
+    level?: number;
+}
 
+/** The way to the selected device or box, and what it powers. */
 export interface PlanHighlight {
-    /** The breaker; a box is the last of `boxes`. */
-    device?: ElectricityDevice;
-    /** The way to it, from the box that feeds the others. */
-    boxes: ElectricityBox[];
-    /** Rooms of those boxes in the same order, without the boxes that are not on the plan. */
-    boxRooms: number[];
     /** Rooms it powers. */
     rooms: number[];
+    /** The boxes on the way, one for a room. */
+    boxes: { room: number; point: Point }[];
+    lines: PathLine[];
+    /** The selected device, when it serves one room. */
+    icon?: { device: ElectricityDevice; tone: DeviceStatus["tone"]; room: number; point: Point };
 }
 
 /** The card's `electricity_view` with the defaults of what is missing or left empty, and always three limits. */
@@ -186,6 +184,7 @@ export function computeElectricity(tree: ElectricityTree, states: States, rooms:
             && device.areaIds.length > 1 && device.areaIds.some((areaId) => planAreaIds.has(areaId)))
         .sort((a, b) => b.ownPower! - a.ownPower!);
     return {
+        house: getHousePower(tree, states),
         devices,
         rooms: rooms.map((room, index) => room.area ? computeRoom(devices, boxes, room.area) : undefined),
         shared: { total: sumOwnPower(shared), devices: shared },
@@ -194,65 +193,54 @@ export function computeElectricity(tree: ElectricityTree, states: States, rooms:
     };
 }
 
-/** One room's devices from the distribution box down, the boxes in the room and the devices to place in its picture. */
+/** One room's devices from the distribution box down, and the boxes in the room. */
 export function computeRoomTree(model: ElectricityModel, hass: HomeAssistant, room: Room, elementDefaults?: ElementDefaultConfig[]): RoomTree {
-    const placedEntityIds = new Set([...getPlacedEntityIds(room.entities), ...getInfoBoxClimateIds(hass, room, elementDefaults)]);
+    const placedEntityIds = getRoomEntityIds(hass, room, elementDefaults);
     const isInRoom = ({ device }: DeviceReading) =>
         device.areaIds.includes(room.area!) || device.entityIds.some((id) => placedEntityIds.has(id));
     const isShown = (reading: DeviceReading): boolean => isInRoom(reading) || reading.children.some(isShown);
-    const topLevel = model.devices.filter(({ parent }) => !parent).sort(byCircuit);
     const boxOf = ({ device }: DeviceReading) => model.boxes.find(({ box }) => box.id === device.boxId);
 
-    const shown = topLevel.filter(isShown);
+    const shown = getTopLevel(model).filter(isShown);
     const sections: TreeSection[] = [...model.boxes, undefined].map((box) => ({
         heading: box ?? "no_box",
         nodes: shown.filter((reading) => boxOf(reading) === box).map((reading) => createNode(model, reading, { room, isShown })),
     }));
-    const unknownToHelman = [...placedEntityIds].filter((id) =>
-        POWERED_DOMAINS.includes(id.split(".")[0]) && !model.devices.some(({ device }) => device.entityIds.includes(id)));
     sections.push({
         heading: "not_in_helman",
-        nodes: readDevices(unknownToHelman.map((id) => toDevice(hass, id)), hass.states).map((reading) => createNode(model, reading)),
+        nodes: readUnknownDevices(model, hass, placedEntityIds).map((reading) => createNode(model, reading)),
     });
-
-    const states = model.devices.filter((reading) => reading.children.length === 0 && isInRoom(reading)).map(({ state }) => state);
-    const count = (...counted: DeviceState[]) => states.filter((state) => counted.includes(state)).length;
     return {
-        counts: {
-            using: count("using"),
-            idle: count("off", "idle"),
-            without_power: count("no_power", "cut"),
-            unreachable: count("unreachable"),
-        },
         sections: sections.filter(({ nodes }) => nodes.length > 0),
-        boxes: model.boxes.filter(({ box }) => box.areaId !== null && box.areaId === room.area).map((reading) => ({
-            reading,
-            nodes: topLevel.filter((device) => boxOf(device) === reading).map((device) => createNode(model, device, { withRooms: true })),
-        })),
-        placed: room.entities.flatMap((element): PlacedDevice[] => {
-            // The element's own entity before its control
-            const sharing = getElementEntityIds(element)
-                .map((id) => model.devices.filter(({ device }) => device.entityIds.includes(id)))
-                .find((devices) => devices.length > 0);
-            return sharing && typeof element !== "string" ? [{
-                plan: element.plan!,
-                device: sharing[0].device,
-                status: getStatus(sharing[0]),
-                deviceIds: sharing.map(({ device }) => device.id),
-            }] : [];
-        }),
+        boxes: model.boxes.filter(({ box }) => box.areaId !== null && box.areaId === room.area),
     };
 }
 
-/** Only the way to one device, out of the room's tree or of a box's list. */
-export function getBranch(model: ElectricityModel, tree: RoomTree, deviceId: string): TreeSection {
-    const way = getWay(model, deviceId);
-    if (way.length === 0) {
-        const nodes = tree.sections.flatMap((section) => section.nodes).filter(({ device }) => device.id === deviceId);
-        return { heading: "not_in_helman", nodes };
-    }
-    const nodes = way.reduceRight<DeviceNode[]>((under, reading) => [{ ...createNode(model, reading), children: under }], []);
-    return { heading: model.boxes.find(({ box }) => box.id === way[0].device.boxId) ?? "no_box", nodes };
+/** The boxes with their devices from all rooms under the one that is selected in this list, or that a selected device is in. */
+export function getBoxSections(model: ElectricityModel, boxes: BoxReading[], selection?: ElectricitySelection): TreeSection[] {
+    const { type, id } = selection?.list === "boxes" ? selection : {};
+    const openId = type === "device" ? model.devices.find(({ device }) => device.id === id)?.device.boxId : id;
+    return boxes.map((heading) => ({
+        heading,
+        nodes: heading.box.id !== openId ? [] : getTopLevel(model).filter(({ device }) => device.boxId === openId)
+            .map((reading) => createNode(model, reading, { withRooms: true })),
+    }));
+}
+
+/** The devices shared between rooms, only with the power that counts as shared. */
+export function getSharedNodes(model: ElectricityModel): DeviceNode[] {
+    return model.shared.devices.map((reading) => {
+        const node = createNode(model, reading, { withRooms: true });
+        const power = reading.ownPower!;
+        return node.status.power === null ? node
+            : { ...node, status: power >= USING_FROM_W ? usingStatus({ power, isEstimated: reading.device.isEstimated }) : IDLE };
+    });
+}
+
+/** Indexes of the rooms that use power, the largest consumer first. */
+export function getRoomsByPower({ rooms }: ElectricityModel): number[] {
+    const power = (index: number) => rooms[index]?.total.power ?? 0;
+    return [...rooms.keys()].filter((index) => power(index) >= USING_FROM_W).sort((a, b) => power(b) - power(a));
 }
 
 /** Ids of the device and of everything above it. */
@@ -260,27 +248,99 @@ export function getWayIds(model: ElectricityModel, deviceId: string): Set<string
     return new Set([deviceId, ...getWay(model, deviceId).map(({ device }) => device.id)]);
 }
 
-/** Ids of the device and of everything under it. */
-export function getIdsUnder(model: ElectricityModel, deviceId: string): Set<string> {
-    const reading = model.devices.find(({ device }) => device.id === deviceId);
-    return new Set([deviceId, ...(reading ? getAllUnder(reading) : []).map(({ device }) => device.id)]);
+/**
+ * What the selected device or box powers and the boxes on the way to it; `undefined` when it is gone.
+ * A device that Helman doesn't know is only in the open room.
+ */
+export function computeHighlight(
+    model: ElectricityModel,
+    hass: HomeAssistant,
+    { rooms, element_defaults }: { rooms: Room[]; element_defaults?: ElementDefaultConfig[] },
+    limits: number[],
+    { type, id }: ElectricitySelection,
+    openRoomIndex?: number,
+): PlanHighlight | undefined {
+    const labelPoints = rooms.map(({ boundary }) => calculatePolygonLabelPoint(boundary));
+    const target = type === "device" ? model.devices.find(({ device }) => device.id === id) : undefined;
+    if (type === "device" && !target) {
+        const room = openRoomIndex === undefined ? undefined : rooms[openRoomIndex];
+        const unknown = room && readUnknownDevices(model, hass, getRoomEntityIds(hass, room, element_defaults)).find(({ device }) => device.id === id);
+        if (!unknown) return undefined;
+        const point = findPlace(room, (element) => getElementEntityIds(element).includes(id)) ?? labelPoints[openRoomIndex!];
+        return {
+            rooms: [openRoomIndex!], boxes: [], lines: [],
+            icon: { device: unknown.device, tone: getStatus(unknown).tone, room: openRoomIndex!, point },
+        };
+    }
+
+    const targetBox = model.boxes.find(({ box }) => box.id === (target ? target.device.boxId : id));
+    if (!target && !targetBox) return undefined;
+
+    const way = getBoxWay(targetBox);
+    const devicesOf = (boxes: BoxReading[]) => model.devices.filter(({ device }) => boxes.some(({ box }) => box.id === device.boxId));
+    // Where the lines to rooms start, with the devices they are for: of a box, each of its top-level ones
+    const sources = target
+        ? [{ box: targetBox, devices: [target, ...getAllUnder(target)] }]
+        : getFedBoxes(targetBox!).flatMap((box) => devicesOf([box])
+            .filter(({ device, parent }) => parent?.device.boxId !== device.boxId)
+            .map((reading) => ({ box, devices: getAllInBox(reading) })));
+    const powered = sources.flatMap(({ devices }) => devices);
+    const servedRooms = (devices: DeviceReading[]) => {
+        const areaIds = new Set(devices.flatMap(({ device }) => device.areaIds));
+        return [...rooms.keys()].filter((index) => areaIds.has(rooms[index].area!));
+    };
+
+    const marked = servedRooms(powered);
+    const icon = target && marked.length === 1 ? {
+        device: target.device,
+        tone: getStatus(target).tone,
+        room: marked[0],
+        point: findPlace(rooms[marked[0]], (element) => findElementDevices(model, element).includes(target)) ?? labelPoints[marked[0]],
+    } : undefined;
+
+    // One line between two places, whatever it is for
+    const lines = new Map<string, { from: Point; to: Point; power: number }>();
+    /** A box that is not on the plan is skipped. */
+    const getStart = (boxesAbove: BoxReading[]): Point | undefined => {
+        const start = boxesAbove.filter(({ roomIndex }) => roomIndex !== undefined).pop();
+        return start && labelPoints[start.roomIndex!];
+    };
+    const addLine = (from: Point, to: Point, power: number) => {
+        const key = [from.x, from.y, to.x, to.y].join();
+        lines.set(key, { from, to, power: power + (lines.get(key)?.power ?? 0) });
+    };
+
+    const boxes = [...new Set([...way, ...(target ? [] : getFedBoxes(targetBox!))])];
+    for (const box of boxes.slice(1)) {
+        const from = getStart(getBoxWay(box).slice(0, -1));
+        if (!from || box.roomIndex === undefined || isSamePoint(from, labelPoints[box.roomIndex])) continue;
+        addLine(from, labelPoints[box.roomIndex], sumFlow(way.includes(box) ? powered : devicesOf(getFedBoxes(box))));
+    }
+    for (const { box, devices } of sources) {
+        const from = getStart(getBoxWay(box));
+        if (!from) continue;
+        const getEnd = (index: number) => icon?.point ?? labelPoints[index];
+        // Only the rooms with a line: there is none to where it starts
+        const served = servedRooms(devices).filter((index) => !isSamePoint(from, getEnd(index)));
+        const counted = (index: number) => sumFlow(devices.filter(({ device }) => device.countedAreaId === rooms[index].area));
+        // What counts in no single room may be in any of its rooms
+        const uncounted = (index: number) => sumFlow(devices.filter(({ device }) =>
+            device.countedAreaId === null && device.areaIds.includes(rooms[index].area!)));
+        const flow = served.some((index) => counted(index) >= USING_FROM_W) ? counted : uncounted;
+        for (const index of served) addLine(from, getEnd(index), flow(index));
+    }
+
+    const boxRooms = [...new Set(boxes.flatMap(({ roomIndex }) => roomIndex ?? []))];
+    return {
+        rooms: marked,
+        boxes: boxRooms.map((room) => ({ room, point: labelPoints[room] })).filter(({ point }) => !icon || !isSamePoint(point, icon.point)),
+        lines: [...lines.values()].map(({ from, to, power }) => ({ from, to, level: power >= USING_FROM_W ? getPowerLevel(power, limits) : undefined })),
+        icon,
+    };
 }
 
-/** What a breaker or a box powers, and the boxes on the way to it. */
-export function computeHighlight(model: ElectricityModel, rooms: Room[], target: PlanTarget): PlanHighlight {
-    const device = "deviceId" in target ? model.devices.find((reading) => reading.device.id === target.deviceId)!.device : undefined;
-    const boxId = "boxId" in target ? target.boxId : device!.boxId;
-    const way = getBoxWay(model.boxes.find(({ box }) => box.id === boxId));
-
-    const fedBoxes = device ? [] : getFedBoxes(way[way.length - 1]).map(({ box }) => box.id);
-    const powered = device ? [device] : model.devices.map((reading) => reading.device).filter((item) => fedBoxes.includes(item.boxId!));
-    const areaIds = new Set(powered.flatMap((item) => item.areaIds));
-    return {
-        device,
-        boxes: way.map(({ box }) => box),
-        boxRooms: way.flatMap(({ roomIndex }) => roomIndex ?? []),
-        rooms: [...rooms.keys()].filter((index) => areaIds.has(rooms[index].area!)),
-    };
+export function isSamePoint(a: Point, b: Point): boolean {
+    return a.x === b.x && a.y === b.y;
 }
 
 /** The power of one room's area, the same as in the whole model. */
@@ -299,6 +359,16 @@ export function getHousePower({ housePower }: ElectricityTree, states: States): 
 /** How many of the limits the power reaches: 0 is none, 3 is all. */
 export function getPowerLevel(power: number, limits: number[]): number {
     return limits.filter((limit) => power >= limit).length;
+}
+
+/** The colour of a row that uses power: that of a room, but yellow also below the first limit. */
+export function getPowerColor(power: number, limits: number[]): string {
+    return LIMIT_COLORS[Math.max(1, getPowerLevel(power, limits)) - 1];
+}
+
+/** The part of the house's power, at most 1; `undefined` below 1 W and when the house's is not known or not above 0. */
+export function getHouseShare(power: PowerTotal | null, house: PowerTotal | undefined): number | undefined {
+    return power && power.power >= USING_FROM_W && house && house.power > 0 ? Math.min(1, power.power / house.power) : undefined;
 }
 
 /** "661 W", "1.6 kW", and with "≈" in front when it is estimated. */
@@ -332,14 +402,11 @@ function readBoxes(boxes: ElectricityBox[], devices: DeviceReading[], rooms: Roo
             roomIndex: roomIndex < 0 ? undefined : roomIndex,
             isUnreachable: breakers.length > 0 && breakers.every(({ state }) => state === "unreachable")
                 && !inBox.some(({ state }) => state === "using"),
-            breakerCount: breakers.length,
-            total: sumOwnPower(inBox),
             feeds: [],
         };
     });
     for (const reading of readings) {
-        const { fedBy } = reading.box;
-        reading.fedBy = SUPPLY_LINES.find((line) => line === fedBy) ?? readings.find(({ box }) => box.id === fedBy);
+        reading.fedBy = readings.find(({ box }) => box.id === reading.box.fedBy);
         reading.feeds = readings.filter(({ box }) => box.fedBy === reading.box.id);
     }
     return readings;
@@ -348,7 +415,7 @@ function readBoxes(boxes: ElectricityBox[], devices: DeviceReading[], rooms: Roo
 /** The box and those that feed it, the first one first. Boxes can feed each other in a circle. */
 function getBoxWay(reading: BoxReading | undefined): BoxReading[] {
     const way: BoxReading[] = [];
-    for (let box = reading; box && !way.includes(box); box = typeof box.fedBy === "object" ? box.fedBy : undefined) way.unshift(box);
+    for (let box = reading; box && !way.includes(box); box = box.fedBy) way.unshift(box);
     return way;
 }
 
@@ -371,6 +438,40 @@ function getAllUnder(reading: DeviceReading): DeviceReading[] {
     return reading.children.flatMap((child) => [child, ...getAllUnder(child)]);
 }
 
+/** The device and those under it in the same box. */
+function getAllInBox(reading: DeviceReading): DeviceReading[] {
+    return [reading, ...reading.children.filter(({ device }) => device.boxId === reading.device.boxId).flatMap(getAllInBox)];
+}
+
+function getTopLevel({ devices }: ElectricityModel): DeviceReading[] {
+    return devices.filter(({ parent }) => !parent).sort(byCircuit);
+}
+
+/** The entities placed in the room, and the climates in its info box. */
+function getRoomEntityIds(hass: HomeAssistant, room: Room, elementDefaults?: ElementDefaultConfig[]): Set<string> {
+    return new Set([...getPlacedEntityIds(room.entities), ...getInfoBoxClimateIds(hass, room, elementDefaults)]);
+}
+
+/** Those of the entities that use power, but Helman doesn't know them. */
+function readUnknownDevices({ devices }: ElectricityModel, hass: HomeAssistant, entityIds: Set<string>): DeviceReading[] {
+    const unknown = [...entityIds].filter((id) =>
+        POWERED_DOMAINS.includes(id.split(".")[0]) && !devices.some(({ device }) => device.entityIds.includes(id)));
+    return readDevices(unknown.map((id) => toDevice(hass, id)), hass.states);
+}
+
+/** The devices of an element: those of its own entity, else those of its control. */
+function findElementDevices({ devices }: ElectricityModel, element: EntityConfig): DeviceReading[] {
+    return getElementEntityIds(element)
+        .map((id) => devices.filter(({ device }) => device.entityIds.includes(id)))
+        .find((sharing) => sharing.length > 0) ?? [];
+}
+
+/** Where the first matching element of the room is on the plan; one in a group or an info box has no place of its own. */
+function findPlace(room: Room, matches: (element: EntityConfig) => boolean): Point | undefined {
+    const element = room.entities.find(matches);
+    return typeof element === "object" ? getIconCenter(element.plan!, room) : undefined;
+}
+
 /** An entity of the plan as a device, so that it gets the same states. */
 function toDevice(hass: HomeAssistant, entityId: string): ElectricityDevice {
     return {
@@ -389,7 +490,7 @@ interface NodeOptions {
 }
 
 function createNode(model: ElectricityModel, reading: DeviceReading, options: NodeOptions = {}): DeviceNode {
-    const { device, ownPower, state } = reading;
+    const { device, ownPower } = reading;
     const { room, isShown, withRooms = false } = options;
     const node: DeviceNode = { device, status: getStatus(reading), notes: getNotes(model, reading, withRooms), children: [] };
     if (!isShown) return node;
@@ -398,7 +499,7 @@ function createNode(model: ElectricityModel, reading: DeviceReading, options: No
     const elsewhere = children.filter((child) => !isShown(child));
     node.children = children.filter(isShown).map((child) => createNode(model, child, options));
     // A meter behind a cut keeps its old reading
-    if (children.length > 0 && ownPower !== null && ownPower >= USING_FROM_W && state !== "cut" && state !== "no_power") {
+    if (children.length > 0 && ownPower !== null && ownPower >= USING_FROM_W && hasPower(reading)) {
         node.otherThings = {
             power: { power: ownPower, isEstimated: device.isEstimated },
             countedElsewhere: device.countedAreaId === room?.area ? undefined : device.countedAreaId,
@@ -418,33 +519,35 @@ function isDistributing(device: ElectricityDevice): boolean {
     return device.isBreaker && (device.children.length > 0 || device.roomCircuit.length > 0);
 }
 
+const IDLE: DeviceStatus = { text: "power", power: { power: 0, isEstimated: false }, tone: "idle" };
+
+const usingStatus = (power: PowerTotal): DeviceStatus => ({ text: "power", power, tone: "using" });
+
 function getStatus(reading: DeviceReading): DeviceStatus {
-    const { device, state } = reading;
-    if (state === "no_power") return { text: "no_power", power: null, tone: "warning" };
-    if (state === "unreachable") return { text: "unreachable", power: null, tone: "muted" };
-    if (state === "cut") return { text: "off", power: null, tone: "warning" };
-    if (isDistributing(device)) {
-        const hasControl = getControlId(device) !== null;
-        return { text: hasControl ? "on" : "power", power: hasControl ? null : getTotal(reading), tone: "on" };
+    switch (reading.state) {
+        case "no_power": return { text: "no_power", power: null, tone: "no_power" };
+        case "cut": return { text: "off", power: null, tone: "no_power" };
+        case "unreachable": return { text: "unreachable", power: null, tone: "off" };
+        case "off": return { text: "off", power: null, tone: "off" };
+        case "idle": return IDLE;
     }
-    if (state === "using") return { text: "power", power: getTotal(reading), tone: "using" };
-    if (state === "off") return { text: "off", power: null, tone: "muted" };
-    return { text: "power", power: state === "idle" ? { power: 0, isEstimated: false } : null, tone: "muted" };
+    // Without a reading of its own it uses what those under it do
+    const total = getTotal(reading);
+    if (total && total.power >= USING_FROM_W) return usingStatus(total);
+    return reading.device.switchEntityId ? { text: "on", power: null, tone: "idle" } : { text: "power", power: null, tone: "off" };
 }
 
 function getNotes(model: ElectricityModel, reading: DeviceReading, withRooms: boolean): DeviceNote[] {
-    const { device } = reading;
-    const { text, tone } = getStatus(reading);
+    const { device, state } = reading;
+    const { text } = getStatus(reading);
     const notes: DeviceNote[] = [];
     if (withRooms) {
         if (device.areaIds.length > 0) notes.push({ type: "rooms", areaIds: device.areaIds });
-    } else if (tone === "on") {
-        // Without a control the total is beside the name already
-        const power = text === "on" ? getTotal(reading) : null;
-        if (power || device.areaIds.length > 0) notes.push({ type: "feeds", power, roomCount: device.areaIds.length });
-    } else if (device.isBreaker && !isDistributing(device)) {
+    } else if (isDistributing(device)) {
+        if (hasPower(reading) && state !== "unreachable" && device.areaIds.length > 0) notes.push({ type: "feeds", roomCount: device.areaIds.length });
+    } else if (device.isBreaker) {
         notes.push({ type: "own_breaker" });
-    } else if (!device.isBreaker && device.children.length > 0 && device.switchEntityId) {
+    } else if (device.children.length > 0 && device.switchEntityId) {
         notes.push({ type: "smart_plug" });
     }
     if (text === "unreachable") notes.push({ type: "not_reachable" });
@@ -454,11 +557,21 @@ function getNotes(model: ElectricityModel, reading: DeviceReading, withRooms: bo
     return notes;
 }
 
-/** What the device and everything under it use: its reading, else the sum of those under it. */
+/** Neither it nor anything above it is off; a meter behind a cut keeps its old reading. */
+function hasPower({ state }: DeviceReading): boolean {
+    return state !== "cut" && state !== "no_power";
+}
+
+/** What the device and everything under it use: its reading, else the sum of those under it that have power. */
 function getTotal(reading: DeviceReading): PowerTotal | null {
     if (reading.power !== null) return { power: reading.power, isEstimated: reading.device.isEstimated };
-    const under = getAllUnder(reading);
-    return under.some(({ power }) => power !== null) ? sumOwnPower(under) : null;
+    const under = getAllUnder(reading).filter(hasPower);
+    return under.some(({ power }) => power !== null) ? sumOwnPower(under, "livePower") : null;
+}
+
+/** What flows to the devices now, in W. */
+function sumFlow(devices: DeviceReading[]): number {
+    return sumOwnPower(devices, "livePower").power;
 }
 
 /** Breakers for lights, then for sockets, then everything else. */
@@ -472,8 +585,8 @@ function byPower(a: DeviceReading, b: DeviceReading): number {
     return (getTotal(b)?.power ?? 0) - (getTotal(a)?.power ?? 0);
 }
 
-function sumOwnPower(devices: DeviceReading[]): PowerTotal {
-    const sum = (readings: DeviceReading[]) => readings.reduce((total, { ownPower }) => total + (ownPower ?? 0), 0);
+function sumOwnPower(devices: DeviceReading[], key: "ownPower" | "livePower" = "ownPower"): PowerTotal {
+    const sum = (readings: DeviceReading[]) => readings.reduce((total, reading) => total + (reading[key] ?? 0), 0);
     const power = sum(devices);
     const estimated = sum(devices.filter(({ device }) => device.isEstimated));
     return { power, isEstimated: estimated > 0 && estimated > power / 2 };
@@ -485,8 +598,8 @@ function sumOwnPower(devices: DeviceReading[]): PowerTotal {
  */
 function readDevices(devices: ElectricityDevice[], states: States): DeviceReading[] {
     const readings: DeviceReading[] = [];
-    /** Returns what the device and those under it account for. */
-    const read = (device: ElectricityDevice, isCutAbove: boolean, parent?: DeviceReading): number => {
+    /** Returns what the device and those under it account for, as their own and as their live power. */
+    const read = (device: ElectricityDevice, isCutAbove: boolean, parent?: DeviceReading): { own: number; live: number } => {
         const controlId = getControlId(device);
         const isOff = controlId !== null && states[controlId]?.state === "off";
         const cuts = isOff && (device.isBreaker || device.children.length > 0);
@@ -502,14 +615,21 @@ function readDevices(devices: ElectricityDevice[], states: States): DeviceReadin
         else if (power !== null) state = "idle";
         else state = "unknown";
 
-        const reading: DeviceReading = { device, state, power, ownPower: null, parent, children: [] };
+        const reading: DeviceReading = { device, state, power, ownPower: null, livePower: 0, parent, children: [] };
         readings.push(reading);
         parent?.children.push(reading);
 
-        const under = device.children.reduce((sum, child) => sum + read(child, isCutAbove || cuts, reading), 0);
-        if (device.children.length === 0) reading.ownPower = power ?? 0;
-        else if (device.powerEntityId !== null) reading.ownPower = Math.max(0, (power ?? 0) - under);
-        return under + (reading.ownPower ?? 0);
+        const under = { own: 0, live: 0 };
+        for (const child of device.children) {
+            const { own, live } = read(child, isCutAbove || cuts, reading);
+            under.own += own;
+            under.live += live;
+        }
+        const getBeyond = (used: number) => device.children.length === 0 ? power ?? 0
+            : device.powerEntityId === null ? null : Math.max(0, (power ?? 0) - used);
+        reading.ownPower = getBeyond(under.own);
+        if (hasPower(reading)) reading.livePower = getBeyond(under.live) ?? 0;
+        return { own: under.own + (reading.ownPower ?? 0), live: under.live + reading.livePower };
     };
     devices.forEach((device) => read(device, false));
     return readings;

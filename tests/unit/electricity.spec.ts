@@ -8,16 +8,20 @@ import {
     computeRoomTree,
     formatPower,
     getAreaPower,
-    getBranch,
+    getBoxSections,
     getElectricityViewOptions,
     getHousePower,
-    getIdsUnder,
+    getHouseShare,
+    getPowerColor,
     getPowerLevel,
+    getRoomsByPower,
+    getSharedNodes,
     type DeviceNode,
     type DeviceState,
-    type PlanTarget,
+    type ElectricitySelection,
     type TreeSection,
 } from "../../src/utils/electricity";
+import { getIconCenter } from "../../src/utils/element-position";
 import { calculatePolygonCenter, calculatePolygonLabelPoint } from "../../src/utils/room-color-helpers";
 
 type Overrides = Partial<ElectricityDevice>;
@@ -240,6 +244,30 @@ test.describe("totals", () => {
         expect(model.shared.total).toEqual({ power: 45, isEstimated: false });
         expect([model.power(0), model.power(1)]).toEqual([10, 100]);
     });
+
+    test("the shared devices show the power that counts as shared", () => {
+        const areas = { areaIds: ["a", "b"] };
+        const plug = (id: string): Overrides => ({ ...areas, switchEntityId: `switch.${id}` });
+        const model = compute([
+            breaker("lights", { ...areas, children: [device("lamp")] }), breaker("quiet", { ...areas, children: [device("tv")] }),
+            breaker("cut", areas), device("off", plug("off")), device("unmeasured", { ...plug("unmeasured"), powerEntityId: null }),
+        ], {
+            "switch.lights": "on", "sensor.lights": 15, "sensor.lamp": 10, "switch.quiet": "on", "sensor.quiet": 30, "sensor.tv": 30,
+            "switch.cut": "off", "sensor.cut": 90, "switch.off": "off", "sensor.off": 0, "switch.unmeasured": "on",
+        });
+        const rows = Object.fromEntries(getSharedNodes(model).map(({ device, status }) => [device.id, [status.text, status.power?.power, status.tone]]));
+        expect(rows).toEqual({
+            lights: ["power", 5, "using"], quiet: ["power", 0, "idle"], cut: ["off", undefined, "no_power"],
+            off: ["off", undefined, "off"], unmeasured: ["on", undefined, "idle"],
+        });
+        expect(getSharedNodes(model)[0].notes).toEqual([{ type: "rooms", areaIds: ["a", "b"] }]);
+    });
+
+    test("the rooms by power, from 1 W", () => {
+        const model = compute(["a", "b", "c", "d"].map((id) => device(id, { areaIds: [id] })),
+            { "sensor.a": 40, "sensor.b": 0.9, "sensor.c": 1, "sensor.d": 700 }, ["a", "b", "c", "d", undefined].map(room));
+        expect(getRoomsByPower(model)).toEqual([3, 0, 2]);
+    });
 });
 
 test.describe("the house and its limits", () => {
@@ -255,6 +283,20 @@ test.describe("the house and its limits", () => {
         expect([49.9, 50, 300, 1000].map((power) => getPowerLevel(power, [50, 300, 1000]))).toEqual([0, 1, 2, 3]);
     });
 
+    test("a row is yellow also below the first limit", () => {
+        expect([1, 50, 300, 1000].map((power) => getPowerColor(power, [50, 300, 1000]))).toEqual(["#ffc83d", "#ffc83d", "#ff9124", "#ff5136"]);
+    });
+
+    test("a row's share of the house", () => {
+        const watts = (power: number) => ({ power, isEstimated: false });
+        expect(getHouseShare(watts(250), watts(1000))).toBe(0.25);
+        // The house's reading can be older than the device's
+        expect(getHouseShare(watts(1200), watts(1000))).toBe(1);
+        expect(getHouseShare(watts(0.9), watts(1000))).toBeUndefined();
+        expect(getHouseShare(null, watts(1000))).toBeUndefined();
+        for (const house of [undefined, watts(0), watts(-300)]) expect(getHouseShare(watts(250), house)).toBeUndefined();
+    });
+
     test("formatPower", () => {
         const format = (power: number, isEstimated = false) => formatPower({ power, isEstimated });
         expect([format(0.4), format(661.4), format(999.6), format(1649), format(139, true)])
@@ -267,6 +309,10 @@ test.describe("a room's tree", () => {
         ({ ...item, boxId, children: item.children.map((child) => inBox(boxId, child)) });
     const box = (id: string, overrides: Partial<ElectricityBox> = {}): ElectricityBox =>
         ({ id, displayName: id, areaId: null, fedBy: null, backedUp: null, ...overrides });
+    /** The branch's meter is live, those of the plug and the TV keep an old reading once the plug is off. */
+    const OLD_READING_BRANCH = breaker("x", { powerEntityId: null, children: [
+        device("branch", { children: [device("plug", { switchEntityId: "switch.plug", children: [device("tv")] })] }),
+    ] });
     const NIGHT = { houseModeEntityId: "select.mode", houseModes: [{ id: "normal", option: "0", name: "Normal" }, { id: "n", option: "1", name: "Night" }] };
 
     /** The electricity of a plan with the rooms A to E, and the tree of one of them. */
@@ -276,13 +322,27 @@ test.describe("a room's tree", () => {
         { boxes = [], areaId = "a", entities = [], modes = {} }:
             { boxes?: ElectricityBox[]; areaId?: string; entities?: Room["entities"]; modes?: Partial<ElectricityTree> } = {},
     ) {
-        const rooms = ["a", "b", "c", "d", "e"].map((id) => id === areaId ? { ...room(id), entities } : room(id));
+        const rooms = ["a", "b", "c", "d", "e"].map((id, index): Room => ({
+            ...room(id), entities: id === areaId ? entities : [],
+            boundary: [[index * 1000, 100], [index * 1000 + 400, 100], [index * 1000 + 400, 400], [index * 1000, 400]],
+        }));
         const states = statesOf(values);
+        const hass = { states } as HomeAssistant;
         const model = computeElectricity({ ...treeOf(...devices), boxes, ...modes }, states, rooms);
-        const tree = computeRoomTree(model, { states } as HomeAssistant, rooms.find(({ area }) => area === areaId)!);
-        const highlight = (target: PlanTarget) => {
-            const result = computeHighlight(model, rooms, target);
-            return { ...result, boxes: result.boxes.map(({ id }) => id), rooms: result.rooms.map((index) => rooms[index].area) };
+        const openIndex = rooms.findIndex(({ area }) => area === areaId);
+        const tree = computeRoomTree(model, hass, rooms[openIndex]);
+
+        /** A room's area for the place of its label, else the place itself. */
+        const placeName = ({ x, y }: { x: number; y: number }) => y === 250 && x % 1000 === 200 ? rooms[(x - 200) / 1000].area : `${x},${y}`;
+        const highlight = (type: ElectricitySelection["type"], id: string) => {
+            const result = computeHighlight(model, hass, { rooms }, [50, 300, 1000], { type, id, list: "tree" }, openIndex);
+            return result && {
+                rooms: result.rooms.map((index) => rooms[index].area),
+                boxes: result.boxes.map(({ point }) => placeName(point)),
+                /** From, to and the level of the power, "-" for a still line. */
+                lines: result.lines.map(({ from, to, level }) => `${placeName(from)} > ${placeName(to)}: ${level ?? "-"}`),
+                icon: result.icon && [result.icon.device.id, placeName(result.icon.point)],
+            };
         };
         return { model, tree, highlight };
     }
@@ -291,37 +351,57 @@ test.describe("a room's tree", () => {
     const outline = (sections: TreeSection[]) => {
         const ids = (nodes: DeviceNode[]): unknown[] =>
             nodes.map(({ device, children }) => children.length > 0 ? [device.id, ids(children)] : device.id);
-        return sections.map(({ heading, nodes }) => [typeof heading === "string" ? heading : heading.box.id, ids(nodes)]);
+        return sections.map(({ heading, nodes }) => [typeof heading === "object" ? heading.box.id : heading, ids(nodes)]);
     };
 
     test.describe("what a row shows", () => {
         const plug: Overrides = { switchEntityId: "switch.x" };
         const lamp = device("lamp", { areaIds: ["b"] });
         const watts = (power: number, isEstimated = false) => ({ power, isEstimated });
+        const using = (power: number, isEstimated = false) => ({ text: "power", power: watts(power, isEstimated), tone: "using" });
+        const idle = { text: "power", power: watts(0), tone: "idle" };
+        const on = { text: "on", power: null, tone: "idle" };
+        const unknown = { text: "power", power: null, tone: "off" };
+        const off = { text: "off", power: null, tone: "off" };
+        const cut = { text: "off", power: null, tone: "no_power" };
+        const unreachable = { text: "unreachable", power: null, tone: "off" };
+        const unmeasured: Overrides = { powerEntityId: null };
+        const feeds = (roomCount: number) => [{ type: "feeds", roomCount }];
+        const circuit: Overrides = { roomCircuit: ["sockets"] };
         const rows: [string, ElectricityDevice, Parameters<typeof statesOf>[0], object, object[]][] = [
-            ["using power", device("x"), { "sensor.x": 27 }, { text: "power", power: watts(27), tone: "using" }, []],
-            ["using power, estimated", device("x", { isEstimated: true }), { "sensor.x": 27 }, { text: "power", power: watts(27, true), tone: "using" }, []],
-            ["idle, also from half a watt", device("x"), { "sensor.x": 0.9 }, { text: "power", power: watts(0), tone: "muted" }, []],
-            ["unknown", device("x", { powerEntityId: null }), {}, { text: "power", power: null, tone: "muted" }, []],
-            ["off", device("x", plug), { "switch.x": "off", "sensor.x": 0 }, { text: "off", power: null, tone: "muted" }, []],
-            ["cut", breaker("x"), { "switch.x": "off", "sensor.x": 90 }, { text: "off", power: null, tone: "warning" }, [{ type: "own_breaker" }]],
-            ["not reachable", device("x", plug), { "switch.x": "unavailable" }, { text: "unreachable", power: null, tone: "muted" }, [{ type: "not_reachable" }]],
-            ["a breaker with devices under it", breaker("x", { areaIds: ["a", "b"], children: [lamp] }), { "switch.x": "on", "sensor.x": 64 },
-                { text: "on", power: null, tone: "on" }, [{ type: "feeds", power: watts(64), roomCount: 2 }]],
-            ["a breaker without a power sensor", breaker("x", { areaIds: ["a", "b"], powerEntityId: null, children: [lamp] }), { "switch.x": "on", "sensor.lamp": 12 },
-                { text: "on", power: null, tone: "on" }, [{ type: "feeds", power: watts(12), roomCount: 2 }]],
-            ["a room circuit without known devices", breaker("x", { powerEntityId: null, roomCircuit: ["sockets"] }), { "switch.x": "on" },
-                { text: "on", power: null, tone: "on" }, [{ type: "feeds", power: null, roomCount: 1 }]],
-            ["a room circuit without a control", breaker("x", { switchEntityId: null, roomCircuit: ["sockets"] }), { "sensor.x": 64 },
-                { text: "power", power: watts(64), tone: "on" }, [{ type: "feeds", power: null, roomCount: 1 }]],
-            ["an unreachable room circuit", breaker("x", { roomCircuit: ["sockets"] }), { "switch.x": "unavailable", "sensor.x": 64 },
-                { text: "unreachable", power: null, tone: "muted" }, [{ type: "not_reachable" }]],
-            ["a room circuit that is off", breaker("x", { roomCircuit: ["sockets"] }), { "switch.x": "off", "sensor.x": 64 },
-                { text: "off", power: null, tone: "warning" }, []],
-            ["an appliance with its own breaker", breaker("x"), { "switch.x": "on", "sensor.x": 620 },
-                { text: "power", power: watts(620), tone: "using" }, [{ type: "own_breaker" }]],
+            ["using power", device("x"), { "sensor.x": 27 }, using(27), []],
+            ["using power, estimated", device("x", { isEstimated: true }), { "sensor.x": 27 }, using(27, true), []],
+            ["a switched plug without a meter, over a TV that uses power", device("x", { ...plug, ...unmeasured, children: [device("tv")] }),
+                { "switch.x": "on", "sensor.tv": 90 }, using(90), [{ type: "smart_plug" }]],
+            ["the same plug over a TV that uses nothing", device("x", { ...plug, ...unmeasured, children: [device("tv")] }),
+                { "switch.x": "on", "sensor.tv": 0.9 }, on, [{ type: "smart_plug" }]],
+            ["without a switch and a meter, over a TV that uses power", device("x", { ...unmeasured, children: [device("tv")] }), { "sensor.tv": 90 }, using(90), []],
+            ["idle, also from half a watt", device("x"), { "sensor.x": 0.9 }, idle, []],
+            ["unknown, with a switch", device("x", { ...plug, ...unmeasured }), { "switch.x": "on" }, on, []],
+            ["unknown, without a switch", device("x", unmeasured), {}, unknown, []],
+            ["a closed cover", device("x", { coverEntityId: "cover.x", ...unmeasured }), { "cover.x": "closed" }, unknown, []],
+            ["off", device("x", plug), { "switch.x": "off", "sensor.x": 0 }, off, []],
+            ["not reachable", device("x", plug), { "switch.x": "unavailable" }, unreachable, [{ type: "not_reachable" }]],
+            ["a plug that is off, with a device under it", device("x", { ...plug, children: [device("tv")] }), { "switch.x": "off", "sensor.x": 90 }, cut, [{ type: "smart_plug" }]],
             ["a smart plug with a device under it", device("x", { ...plug, children: [device("tv")] }), { "switch.x": "on", "sensor.x": 98 },
-                { text: "power", power: watts(98), tone: "using" }, [{ type: "smart_plug" }]],
+                using(98), [{ type: "smart_plug" }]],
+
+            ["a breaker with devices under it", breaker("x", { areaIds: ["a", "b"], children: [lamp] }), { "switch.x": "on", "sensor.x": 64 }, using(64), feeds(2)],
+            ["a breaker without a power sensor", breaker("x", { areaIds: ["a", "b"], ...unmeasured, children: [lamp] }),
+                { "switch.x": "on", "sensor.lamp": 12 }, using(12), feeds(2)],
+            ["a breaker without a power sensor, over a plug that is off with old readings",
+                breaker("x", { ...unmeasured, children: [device("plug", { switchEntityId: "switch.plug", children: [device("tv")] })] }),
+                { "switch.x": "on", "switch.plug": "off", "sensor.plug": 40, "sensor.tv": 40 }, on, feeds(1)],
+            ["a breaker without a power sensor, over a measured branch with a plug that is off with a larger old reading", OLD_READING_BRANCH,
+                { "switch.x": "on", "sensor.branch": 100, "switch.plug": "off", "sensor.plug": 150, "sensor.tv": 150 }, using(100), feeds(1)],
+            ["an idle breaker", breaker("x", circuit), { "switch.x": "on", "sensor.x": 0 }, idle, feeds(1)],
+            ["a room circuit without known devices", breaker("x", { ...unmeasured, ...circuit }), { "switch.x": "on" }, on, feeds(1)],
+            ["a room circuit without a control", breaker("x", { switchEntityId: null, ...circuit }), { "sensor.x": 64 }, using(64), feeds(1)],
+            ["a room circuit with only an energy meter", breaker("x", { switchEntityId: null, ...unmeasured, ...circuit }), {}, unknown, feeds(1)],
+            ["an unreachable room circuit", breaker("x", circuit), { "switch.x": "unavailable", "sensor.x": 64 }, unreachable, [{ type: "not_reachable" }]],
+            ["a room circuit that is off", breaker("x", circuit), { "switch.x": "off", "sensor.x": 64 }, cut, []],
+            ["an appliance with its own breaker", breaker("x"), { "switch.x": "on", "sensor.x": 620 }, using(620), [{ type: "own_breaker" }]],
+            ["an appliance whose own breaker is off", breaker("x"), { "switch.x": "off", "sensor.x": 90 }, cut, [{ type: "own_breaker" }]],
         ];
         for (const [name, item, values, status, notes] of rows) {
             test(name, () => {
@@ -332,8 +412,9 @@ test.describe("a room's tree", () => {
         }
 
         test("no power, under a breaker that is off", () => {
-            const { tree } = open([breaker("x", { children: [device("tv")] })], { "switch.x": "off", "sensor.tv": "unavailable" });
-            expect(tree.sections[0].nodes[0].children[0].status).toEqual({ text: "no_power", power: null, tone: "warning" });
+            const { tree } = open([breaker("x", { children: [device("tv"), breaker("y")] })], { "switch.x": "off", "sensor.tv": "unavailable", "switch.y": "on" });
+            const noPower = { text: "no_power", power: null, tone: "no_power" };
+            expect(tree.sections[0].nodes[0].children.map(({ status }) => status)).toEqual([noPower, noPower]);
         });
 
         test("off in the house mode that switches it off, in both rows that say Off", () => {
@@ -365,8 +446,6 @@ test.describe("a room's tree", () => {
             "sensor.listed_only",
         ] });
         expect(outline(tree.sections)).toEqual([["no_box", [["lights", ["placed"]], ["sockets", [["plug", ["tv"]]]], "in_a_group", "gate"]]]);
-        // Both elements of one device have its icon, the one in the group has none
-        expect(tree.placed.map((placed) => [placed.device.id, placed.plan.left])).toEqual([["placed", 1], ["placed", 2], ["gate", undefined]]);
     });
 
     test("boxes in Helman's order, then no box; breakers for lights, for sockets, then the others", () => {
@@ -406,7 +485,7 @@ test.describe("a room's tree", () => {
 
     test("one known device does not make a breaker its own", () => {
         const { tree } = open([breaker("x", { children: [device("boiler")] })], { "switch.x": "on" });
-        expect(tree.sections[0].nodes[0].notes).toEqual([{ type: "feeds", power: null, roomCount: 1 }]);
+        expect(tree.sections[0].nodes[0].notes).toEqual([{ type: "feeds", roomCount: 1 }]);
     });
 
     test("what is placed in the room and Helman doesn't know is last", () => {
@@ -415,8 +494,7 @@ test.describe("a room's tree", () => {
             entities: ["light.lamp", "light.x", "fan.x", "climate.x", "sensor.x", "lock.x"].map(placed),
         });
         expect(outline(tree.sections)).toEqual([["no_box", ["lamp"]], ["not_in_helman", ["light.x", "fan.x", "climate.x"]]]);
-        expect(tree.sections[1].nodes.map(({ status }) => status.text)).toEqual(["off", "power", "unreachable"]);
-        expect(tree.placed.map(({ device }) => device.id)).toEqual(["lamp"]);
+        expect(tree.sections[1].nodes.map(({ status }) => status.text)).toEqual(["off", "on", "unreachable"]);
     });
 
     test("a listed entity does not hide its element, also in a group", () => {
@@ -426,10 +504,9 @@ test.describe("a room's tree", () => {
             group("switch.lamp", { entity: "switch.lamp", plan: {} }, { entity: "switch.x", plan: {} }),
         ] });
         expect(outline(tree.sections)).toEqual([["no_box", ["tv", "lamp"]], ["not_in_helman", ["switch.x"]]]);
-        expect(tree.placed.map(({ device }) => device.id)).toEqual(["tv"]);
     });
 
-    test("listed climate entities are in the room when its info box shows them, without an icon", () => {
+    test("listed climate entities are in the room when its info box shows them", () => {
         const infoBox = (climate?: object) => ({ entity: "", plan: { element: { type: "custom:info-box-shp", types: { climate } } } });
         const devices = [device("ac", { areaIds: ["b"], entityIds: ["climate.ac"] }), device("tv", { areaIds: ["b"], entityIds: ["switch.tv"] })];
         const listed = ["climate.ac", "climate.x", "switch.tv", "switch.x", { entity: "climate.hidden", plan: { exclude_from_info_box: true } }];
@@ -442,7 +519,6 @@ test.describe("a room's tree", () => {
         const notShown = [["not_in_helman", ["climate.hidden"]]];
 
         expect(outline(show([infoBox(), ...listed]).sections)).toEqual(shown);
-        expect(show([infoBox(), ...listed]).placed).toEqual([]);
         expect(outline(show(listed).sections)).toEqual(notShown);
         expect(outline(show([infoBox({ visible_overview: false }), ...listed]).sections)).toEqual(shown);
         expect(outline(show([infoBox({ visible_detail: false }), ...listed]).sections)).toEqual(notShown);
@@ -451,44 +527,17 @@ test.describe("a room's tree", () => {
         expect(outline(show([infoBox({ visible_detail: true }), ...listed], { visible_detail: false }).sections)).toEqual(shown);
     });
 
-    test("a breaker without areas names no rooms, and nothing without its power", () => {
-        const notes = (powerEntityId: string | null) => open(
-            [breaker("x", { areaIds: [], powerEntityId, children: [device("lamp", { areaIds: [], powerEntityId: null })] })],
-            { "switch.x": "on", "sensor.x": 64 }, { entities: [{ entity: "sensor.lamp", plan: {} }] },
-        ).tree.sections[0].nodes[0].notes;
-        expect(notes("sensor.x")).toEqual([{ type: "feeds", power: { power: 64, isEstimated: false }, roomCount: 0 }]);
-        expect(notes(null)).toEqual([]);
-    });
-
-    test("the counts: the room's devices with nothing under them", () => {
-        const { tree } = open([
-            breaker("own_off"), breaker("off", { children: [device("dead")] }),
-            breaker("on", { children: [device("using"), device("idle"), device("elsewhere", { areaIds: ["b"] })] }),
-            device("switched_off", { switchEntityId: "switch.switched_off" }),
-            device("unknown", { powerEntityId: null }), device("lost"),
-        ], {
-            "switch.own_off": "off", "switch.off": "off", "switch.on": "on", "sensor.on": 90, "sensor.using": 5, "sensor.idle": 0,
-            "sensor.elsewhere": 5, "switch.switched_off": "off", "sensor.lost": "unavailable",
-        });
-        expect(tree.counts).toEqual({ using: 1, idle: 2, without_power: 2, unreachable: 1 });
+    test("a breaker without areas names no rooms", () => {
+        const { tree } = open([breaker("x", { areaIds: [], children: [device("lamp", { areaIds: [] })] })],
+            { "switch.x": "on", "sensor.x": 64 }, { entities: [{ entity: "sensor.lamp", plan: {} }] });
+        expect(tree.sections[0].nodes[0].notes).toEqual([]);
     });
 
     test("a room without devices, and one without an area", () => {
-        expect(open([device("tv")], {}, { areaId: "b" }).tree).toEqual({
-            counts: { using: 0, idle: 0, without_power: 0, unreachable: 0 }, sections: [], boxes: [], placed: [],
-        });
+        expect(open([device("tv")], {}, { areaId: "b" }).tree).toEqual({ sections: [], boxes: [] });
         const model = computeElectricity({ ...treeOf(device("nowhere", { areaIds: [] })), boxes: [box("lost")] }, {}, [room()]);
         const tree = computeRoomTree(model, { states: {} } as HomeAssistant, room());
         expect([tree.sections, tree.boxes, model.boxes[0].roomIndex]).toEqual([[], [], undefined]);
-    });
-
-    test("two devices that share a switch: the icon is the first one's, and stands for both", () => {
-        const shared: Overrides = { switchEntityId: "switch.x" };
-        const { model, tree } = open([
-            device("first", { ...shared, entityIds: ["switch.x", "sensor.first"] }), device("second", { ...shared, entityIds: ["switch.x", "sensor.second"] }),
-        ], {}, { entities: [{ entity: "switch.x", plan: {} }] });
-        expect(tree.placed.map(({ device, deviceIds }) => [device.id, deviceIds])).toEqual([["first", ["first", "second"]]]);
-        expect(outline([getBranch(model, tree, "second")])).toEqual([["no_box", ["second"]]]);
     });
 
     test("an air conditioning breaker with units in four rooms, seen from one of them", () => {
@@ -496,27 +545,101 @@ test.describe("a room's tree", () => {
         const { model, tree, highlight } = open(
             [inBox("main", breaker("ac", { areaIds: ["a", "b", "c", "d"], children: ["a", "b", "c", "d"].map(unit) }))],
             { "switch.ac": "on", "sensor.ac": 900 },
-            { boxes: [box("main", { areaId: "a" })] },
+            { boxes: [box("main", { areaId: "e" })] },
         );
         expect(outline(tree.sections)).toEqual([["main", [["ac", ["unit_a"]]]]]);
         const [node] = tree.sections[0].nodes;
         expect([node.elsewhere!.nodes.length, node.elsewhere!.roomCount]).toEqual([3, 3]);
 
-        const branch = getBranch(model, tree, "unit_a");
-        expect(outline([branch])).toEqual([["main", [["ac", ["unit_a"]]]]]);
-        expect([branch.nodes[0].elsewhere, branch.nodes[0].otherThings]).toEqual([undefined, undefined]);
-        expect(branch.nodes[0].notes).toEqual(node.notes);
-        expect([...getIdsUnder(model, "ac")]).toEqual(["ac", "unit_a", "unit_b", "unit_c", "unit_d"]);
-
-        const [inRoom] = tree.boxes;
-        expect(inRoom.nodes.map(({ device, notes, children }) => [device.id, notes, children])).toEqual(
+        const [inList] = getBoxSections(model, model.boxes, { type: "box", id: "main", list: "boxes" });
+        expect(inList.nodes.map(({ device, notes, children }) => [device.id, notes, children])).toEqual(
             [["ac", [{ type: "rooms", areaIds: ["a", "b", "c", "d"] }], []]]);
-        expect(highlight({ deviceId: "ac" }).rooms).toEqual(["a", "b", "c", "d"]);
+
+        // Its 900 W count in no single room, so they may flow to each of them
+        expect(highlight("device", "ac")).toEqual({
+            rooms: ["a", "b", "c", "d"], boxes: ["e"], lines: ["e > a: 2", "e > b: 2", "e > c: 2", "e > d: 2"], icon: undefined,
+        });
     });
 
-    test("a branch of something Helman doesn't know", () => {
-        const { model, tree } = open([], { "light.x": "on" }, { entities: [{ entity: "light.x", plan: {} }, { entity: "fan.x", plan: {} }] });
-        expect(outline([getBranch(model, tree, "light.x")])).toEqual([["not_in_helman", ["light.x"]]]);
+    test.describe("the way to a device", () => {
+        const boxes = [box("main", { areaId: "b" })];
+        const placed = (entity: string, plan: object = { left: 30, top: 60 }) => ({ entity, plan });
+
+        test("leads to its element, also from another room and from a box in the same room", () => {
+            const lamp = (areaId: string) => [inBox("main", breaker("x", { areaIds: ["a", "b"], children: [device("lamp", { areaIds: [areaId] })] }))];
+            const values = { "switch.x": "on", "sensor.x": 20, "sensor.lamp": 12 };
+            expect(open(lamp("a"), values, { boxes, entities: [placed("sensor.lamp")] }).highlight("device", "lamp"))
+                .toEqual({ rooms: ["a"], boxes: ["b"], lines: ["b > 50,180: 0"], icon: ["lamp", "50,180"] });
+            expect(open(lamp("b"), values, { boxes, areaId: "b", entities: [placed("sensor.lamp")] }).highlight("device", "lamp"))
+                .toEqual({ rooms: ["b"], boxes: ["b"], lines: ["b > 1050,180: 0"], icon: ["lamp", "1050,180"] });
+            // Without an element it is where the room's label is, instead of the box there
+            expect(open(lamp("a"), values, { boxes }).highlight("device", "lamp"))
+                .toEqual({ rooms: ["a"], boxes: ["b"], lines: ["b > a: 0"], icon: ["lamp", "a"] });
+            expect(open(lamp("b"), values, { boxes }).highlight("device", "lamp"))
+                .toEqual({ rooms: ["b"], boxes: [], lines: [], icon: ["lamp", "b"] });
+        });
+
+        test("finds a gate by its control, the first of two elements, and none in a group", () => {
+            const lead = (entities: Room["entities"], ...ids: string[]) => {
+                const devices = ids.map((id) => inBox("main", device(id, { entityIds: ["switch.x", `cover.${id}`] })));
+                const { highlight } = open(devices, {}, { boxes, entities });
+                return ids.map((id) => highlight("device", id)!.icon![1]);
+            };
+            const gate = (plan: object) => ({ entity: "binary_sensor.gate", plan: { ...plan, element: { control_entity: "cover.gate" } } });
+            expect(lead([gate({ left: 30, top: 60 })], "gate")).toEqual(["50,180"]);
+            expect(lead(["cover.gate", gate({ left: 30, top: 60 }), placed("cover.gate", { left: 0, top: 0 })], "gate")).toEqual(["50,180"]);
+            expect(lead([{ entity: "", plan: { element: { type: "custom:group-shp", children: [placed("cover.gate")] } } }], "gate")).toEqual(["a"]);
+            // An element of a switch that two devices share is the place of both
+            expect(lead([placed("switch.x")], "first", "second")).toEqual(["50,180", "50,180"]);
+        });
+
+        test("a breaker that uses power in one of two rooms", () => {
+            const { highlight } = open([inBox("main", breaker("x", { areaIds: ["a", "c"], children: [device("tv"), device("lamp", { areaIds: ["c"] })] }))],
+                { "switch.x": "on", "sensor.x": 400, "sensor.tv": 390, "sensor.lamp": 0 }, { boxes });
+            expect(highlight("device", "x")!.lines).toEqual(["b > a: 2", "b > c: -"]);
+        });
+
+        test("nothing flows to a device that is off, nor to what is behind a cut with old readings", () => {
+            const lines = (state: string) => open([
+                inBox("main", device("lamp", { switchEntityId: "switch.x" })),
+                inBox("main", breaker("x", { areaIds: ["a", "c"], children: [device("tv")] })),
+            ], { "switch.x": state, "sensor.lamp": 0, "sensor.x": 900, "sensor.tv": 400 }, { boxes });
+            expect(lines("off").highlight("device", "lamp")!.lines).toEqual(["b > a: -"]);
+            expect(lines("off").highlight("device", "x")!.lines).toEqual(["b > a: -", "b > c: -"]);
+            expect(lines("off").highlight("device", "tv")!.lines).toEqual(["b > a: -"]);
+            expect(lines("off").highlight("box", "main")!.lines).toEqual(["b > a: -", "b > c: -"]);
+            expect(lines("on").highlight("device", "x")!.lines).toEqual(["b > a: 2", "b > c: -"]);
+        });
+
+        test("an old reading behind a cut takes nothing off what flows above it, only off the room's total", () => {
+            const { model, highlight } = open([inBox("main", OLD_READING_BRANCH)],
+                { "switch.x": "on", "sensor.branch": 100, "switch.plug": "off", "sensor.plug": 150, "sensor.tv": 150 }, { boxes });
+            for (const id of ["x", "branch"]) expect(highlight("device", id)!.lines).toEqual(["b > a: 1"]);
+            expect(highlight("box", "main")!.lines).toEqual(["b > a: 1"]);
+            expect(highlight("device", "plug")!.lines).toEqual(["b > a: -"]);
+            expect(model.rooms[0]!.total.power).toBe(150);
+        });
+
+        test("power that counts in no single room moves the lines, also when the box's own room, which has none, uses some", () => {
+            const { highlight } = open([inBox("main", breaker("x", { areaIds: ["a", "b", "c"], children: [device("washer", { areaIds: ["b"] })] }))],
+                { "switch.x": "on", "sensor.x": 1320, "sensor.washer": 420 }, { boxes });
+            for (const [type, id] of [["device", "x"], ["box", "main"]] as const) {
+                expect(highlight(type, id)!.lines).toEqual(["b > a: 2", "b > c: 2"]);
+            }
+        });
+
+        test("a device that Helman doesn't know has only its place in the open room", () => {
+            const { highlight } = open([], { "light.x": "on", "light.y": "on" }, { boxes, entities: [
+                placed("light.x"), { entity: "", plan: { element: { type: "custom:group-shp", children: [placed("light.y")] } } },
+            ] });
+            expect(highlight("device", "light.x")).toEqual({ rooms: ["a"], boxes: [], lines: [], icon: ["light.x", "50,180"] });
+            expect(highlight("device", "light.y")!.icon).toEqual(["light.y", "a"]);
+        });
+
+        test("a device or a box that is gone has none", () => {
+            const { highlight } = open([], {}, { boxes });
+            expect([highlight("device", "gone"), highlight("box", "gone")]).toEqual([undefined, undefined]);
+        });
     });
 
     test.describe("distribution boxes", () => {
@@ -527,9 +650,8 @@ test.describe("a room's tree", () => {
 
         test("what feeds a box, what it feeds, and where it is", () => {
             const { model } = open([], {}, { boxes: CHAIN });
-            const link = (reading: unknown) => typeof reading === "object" ? (reading as { box: ElectricityBox }).box.id : reading;
-            expect(model.boxes.map(({ fedBy, feeds, roomIndex }) => [link(fedBy), feeds.map(link), roomIndex])).toEqual([
-                ["backup_line", ["middle"], 0], ["main", ["last"], undefined], ["middle", [], 2], ["grid_line", [], undefined],
+            expect(model.boxes.map(({ fedBy, feeds, roomIndex }) => [fedBy?.box.id, feeds.map(({ box }) => box.id), roomIndex])).toEqual([
+                [undefined, ["middle"], 0], ["main", ["last"], undefined], ["middle", [], 2], [undefined, [], undefined],
             ]);
             expect(model.rooms.map((result) => result!.hasBox)).toEqual([true, false, true, false, false]);
         });
@@ -549,45 +671,95 @@ test.describe("a room's tree", () => {
         test("a device under an unreachable breaker that uses power", () => {
             const { model } = open([inBox("main", breaker("x", { children: [device("fridge")] }))],
                 { "switch.x": "unavailable", "sensor.fridge": 60 }, { boxes: [box("main")] });
-            expect(model.boxes[0]).toMatchObject({ isUnreachable: false, breakerCount: 1, total: { power: 60 } });
+            expect(model.boxes[0]).toMatchObject({ isUnreachable: false });
         });
 
         test("the way of a breaker three boxes down leaves out the one that is not on the plan", () => {
-            const { highlight } = open([inBox("last", breaker("x", { areaIds: ["b", "d", "off_plan"] }))], {}, { boxes: CHAIN });
-            expect(highlight({ deviceId: "x" })).toMatchObject({
-                device: { id: "x" }, boxes: ["main", "middle", "last"], boxRooms: [0, 2], rooms: ["b", "d"],
+            const { highlight } = open([inBox("last", breaker("x", { areaIds: ["b", "d", "off_plan"], children: [device("tv", { areaIds: ["d"] })] }))],
+                { "switch.x": "on", "sensor.x": 70, "sensor.tv": 60 }, { boxes: CHAIN });
+            expect(highlight("device", "x")).toEqual({
+                rooms: ["b", "d"], boxes: ["a", "c"], lines: ["a > c: 1", "c > b: -", "c > d: 1"], icon: undefined,
             });
         });
 
-        test("a box powers the rooms of all its devices and of the boxes below it", () => {
+        test("a box powers the rooms of its devices, and of the boxes below it from where they are", () => {
             const { highlight } = open([
-                inBox("main", breaker("x", { areaIds: ["b"] })), inBox("middle", breaker("y", { areaIds: ["c"] })),
+                inBox("main", breaker("x", { areaIds: ["b"] })), inBox("middle", breaker("y", { areaIds: ["e"] })),
                 inBox("last", device("charger", { areaIds: ["d"] })), inBox("grid", breaker("z", { areaIds: ["e"] })),
-            ], {}, { boxes: CHAIN });
-            expect(highlight({ boxId: "main" })).toEqual({ device: undefined, boxes: ["main"], boxRooms: [0], rooms: ["b", "c", "d"] });
-            expect(highlight({ boxId: "last" })).toMatchObject({ boxes: ["main", "middle", "last"], rooms: ["d"] });
+            ], { "switch.x": "on", "sensor.x": 20, "switch.y": "on", "sensor.y": 0, "sensor.charger": 3000, "switch.z": "on", "sensor.z": 9 }, { boxes: CHAIN });
+            // The middle one is not on the plan, so its lines start at the main one
+            expect(highlight("box", "main")).toEqual({
+                rooms: ["b", "d", "e"], boxes: ["a", "c"], lines: ["a > c: 3", "a > b: 0", "a > e: -", "c > d: 3"], icon: undefined,
+            });
+            expect(highlight("box", "middle")).toMatchObject({ rooms: ["d", "e"], lines: ["a > c: 3", "a > e: -", "c > d: 3"] });
+            expect(highlight("box", "last")).toMatchObject({ rooms: ["d"], lines: ["a > c: 3", "c > d: 3"] });
         });
 
-        test("a box with only a car charger", () => {
-            const { model, tree, highlight } = open([inBox("garage", device("charger", { areaIds: ["b"] }))], { "sensor.charger": 0 },
+        test("the lines of a box move by each of its breakers on its own", () => {
+            const { highlight } = open([
+                inBox("main", breaker("sockets", { areaIds: ["b"] })), inBox("main", breaker("ac", { areaIds: ["b", "c", "d"] })),
+            ], { "switch.sockets": "on", "sensor.sockets": 90, "switch.ac": "on", "sensor.ac": 900 }, { boxes: [box("main", { areaId: "a" })] });
+            // Room B gets both, 990 W
+            expect(highlight("box", "main")!.lines).toEqual(["a > b: 2", "a > c: 2", "a > d: 2"]);
+        });
+
+        test("a device under one in another box counts once, from its own box", () => {
+            const { highlight } = open([breaker("x", { boxId: "main", areaIds: ["b"], children: [device("y", { boxId: "sub", areaIds: ["d"] })] })],
+                { "switch.x": "on", "sensor.x": 80, "sensor.y": 40 }, { boxes: [box("main", { areaId: "a" }), box("sub", { areaId: "c", fedBy: "main" })] });
+            expect(highlight("box", "main")!.lines).toEqual(["a > c: 0", "a > b: 0", "c > d: 0"]);
+        });
+
+        test("a box with only a car charger, in its own room", () => {
+            const { model, highlight } = open([inBox("garage", device("charger", { areaIds: ["b"] }))], { "sensor.charger": 0 },
                 { boxes: [box("garage", { areaId: "b" })], areaId: "b" });
-            expect(highlight({ boxId: "garage" }).rooms).toEqual(["b"]);
-            expect(model.boxes[0]).toMatchObject({ isUnreachable: false, breakerCount: 0 });
-            expect(tree.boxes[0].nodes.map(({ device }) => device.id)).toEqual(["charger"]);
+            expect(highlight("box", "garage")).toEqual({ rooms: ["b"], boxes: ["b"], lines: [], icon: undefined });
+            expect(model.boxes[0].isUnreachable).toBe(false);
+        });
+
+        test("the devices of a box are listed while it, or one of them, is selected in that list", () => {
+            const { model } = open([
+                inBox("one", breaker("x", { children: [device("tv")] })), inBox("one", device("charger")), inBox("two", breaker("y")),
+            ], {}, { boxes: [box("one"), box("two")] });
+            const listed = (selection?: ElectricitySelection) => outline(getBoxSections(model, model.boxes, selection));
+            const [folded, unfolded] = [[["one", []], ["two", []]], [["one", ["x", "charger"]], ["two", []]]];
+            expect(listed()).toEqual(folded);
+            expect(listed({ type: "box", id: "one", list: "boxes" })).toEqual(unfolded);
+            expect(listed({ type: "device", id: "charger", list: "boxes" })).toEqual(unfolded);
+            expect(listed({ type: "box", id: "one", list: "tree" })).toEqual(folded);
+            expect(listed({ type: "device", id: "charger", list: "shared" })).toEqual(folded);
         });
 
         test("a box without an area is in no room, and its breaker's rooms are marked without a way", () => {
-            const { model, tree, highlight } = open([inBox("grid", breaker("x", { areaIds: ["a"] }))], {}, { boxes: CHAIN });
+            const { model, tree, highlight } = open([inBox("grid", breaker("x", { areaIds: ["a", "b"] }))], {}, { boxes: CHAIN });
             expect(model.boxes[3].roomIndex).toBeUndefined();
-            expect(tree.boxes.map(({ reading }) => reading.box.id)).toEqual(["main"]);
-            expect(highlight({ deviceId: "x" })).toMatchObject({ boxes: ["grid"], boxRooms: [], rooms: ["a"] });
+            expect(tree.boxes.map(({ box }) => box.id)).toEqual(["main"]);
+            for (const [type, id] of [["device", "x"], ["box", "grid"]] as const) {
+                expect(highlight(type, id)).toEqual({ rooms: ["a", "b"], boxes: [], lines: [], icon: undefined });
+            }
         });
 
         test("boxes that feed each other in a circle", () => {
-            const { highlight } = open([inBox("one", breaker("x")), inBox("two", breaker("y", { areaIds: ["b"] }))], {},
-                { boxes: [box("one", { fedBy: "two" }), box("two", { fedBy: "one" })] });
-            expect(highlight({ boxId: "one" })).toMatchObject({ boxes: ["two", "one"], rooms: ["a", "b"] });
+            const { highlight } = open([inBox("one", breaker("x", { areaIds: ["c"] })), inBox("two", breaker("y", { areaIds: ["d"] }))], {},
+                { boxes: [box("one", { areaId: "a", fedBy: "two" }), box("two", { areaId: "b", fedBy: "one" })] });
+            expect(highlight("box", "one")).toMatchObject({ rooms: ["c", "d"], lines: ["b > a: -", "a > c: -", "b > d: -"] });
+            expect(highlight("device", "x")).toMatchObject({ rooms: ["c"], lines: ["b > a: -", "a > c: -"] });
         });
+    });
+});
+
+test.describe("the place of an element", () => {
+    // 400 x 300, away from the plan's origin
+    const inRoom: Room = { ...room(), boundary: [[600, 100], [1000, 100], [1000, 400], [600, 400]] };
+
+    test("the middle of its icon, from any side of the room and in %", () => {
+        expect(getIconCenter({ left: 50, top: 30 }, inRoom)).toEqual({ x: 670, y: 150 });
+        expect(getIconCenter({ right: 50, bottom: 30 }, inRoom)).toEqual({ x: 930, y: 350 });
+        expect(getIconCenter({ left: "50%", bottom: "10%" }, inRoom)).toEqual({ x: 820, y: 350 });
+        expect(getIconCenter({ left: 50, right: 50, top: 0 }, inRoom)).toEqual({ x: 670, y: 120 });
+    });
+
+    test("without a position it is in the corner of the room", () => {
+        expect(getIconCenter({}, inRoom)).toEqual({ x: 620, y: 120 });
     });
 });
 

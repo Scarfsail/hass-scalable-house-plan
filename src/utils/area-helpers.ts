@@ -100,6 +100,13 @@ export function getAlsoServesText(
     return shortenAreaNames(hass, areaIds.filter((areaId) => areaId !== roomAreaId), 'entities.also_serves', localize);
 }
 
+/** Get the names of the areas in alphabetical order */
+export function getSortedAreaNames(hass: HomeAssistant, areaIds: string[]): string[] {
+    return areaIds
+        .map((areaId) => getAreaName(hass, areaId) ?? areaId)
+        .sort((a, b) => a.localeCompare(b));
+}
+
 /**
  * Get a text naming areas: up to two names, then the number of the rest
  * @param hass - HomeAssistant instance
@@ -109,9 +116,7 @@ export function getAlsoServesText(
  * @returns Text
  */
 export function shortenAreaNames(hass: HomeAssistant, areaIds: string[], key: string, localize: LocalizeFunction): string {
-    const names = areaIds
-        .map((areaId) => getAreaName(hass, areaId) ?? areaId)
-        .sort((a, b) => a.localeCompare(b));
+    const names = getSortedAreaNames(hass, areaIds);
 
     return localize(names.length > 2 ? `${key}_more` : key)
         .replace('{count}', (names.length - 2).toString())

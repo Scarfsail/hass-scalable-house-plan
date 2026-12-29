@@ -2,10 +2,11 @@ import { html, TemplateResult } from "lit-element";
 import { keyed } from "lit/directives/keyed.js";
 import type { HomeAssistant } from "../../types/ha";
 import { DragController } from "../utils/drag-controller";
-import type { Room, EntityConfig, PositionScalingMode, ElementDefaultConfig } from "../cards/types";
+import type { Room, EntityConfig, ElementDefaultConfig } from "../cards/types";
 import type { HouseCache } from "../cards/scalable-house-plan";
 import { CreateCardElement, getElementTypeForEntity, mergeElementProperties, getRoomEntities, getDefaultTapAction, getDefaultHoldAction, isEntityActionable, getAllRoomEntityIds, isGroupElementType } from "../utils";
 import { getOrCreateElementCard } from "../utils/card-element-cache";
+import { calculatePositionStyles, type PositionCache } from "../utils/element-position";
 
 /**
  * Shared element rendering functionality for overview and detail views
@@ -86,16 +87,6 @@ interface ElementMetadata {
     defaultElement: any;        // Result from getElementTypeForEntity
     elementConfig: any;         // Merged config (defaults + user overrides)
     deviceClass?: string;       // Cached device class
-}
-
-/**
- * Cached position/style calculations to avoid recomputing on every render
- */
-interface PositionCache {
-    style: Record<string, string>;  // Position styles (left, top, right, bottom)
-    transformOrigin: string;        // Transform origin based on positioning
-    transform: string;              // Transform scale string
-    styleString: string;            // Pre-built CSS string (including custom styles)
 }
 
 /**
@@ -338,7 +329,7 @@ function getPositionCacheKey(uniqueKey: string, scale: number, scaleRatio: numbe
 /**
  * Scale values of an element placed in a room, for calculatePositionStyles
  */
-export function getElementScales(scale: number, scaleRatio: number, isOverview: boolean): { elementScale: number; lengthScale: number } {
+function getElementScales(scale: number, scaleRatio: number, isOverview: boolean): { elementScale: number; lengthScale: number } {
     // Calculate element scale: 1 + (planScale - 1) * scaleRatio
     // When scale=5, ratio=0.5: elementScale = 1 + 4*0.5 = 3
     // When scale=5, ratio=0: elementScale = 1 (no scaling)
@@ -348,123 +339,6 @@ export function getElementScales(scale: number, scaleRatio: number, isOverview: 
     // Factor that makes a length (door/window bar) follow the plan scale on screen despite the
     // wrapper's scale(elementScale). The overview content is already scaled by the plan as a whole.
     return { elementScale, lengthScale: isOverview ? 1 : scale / elementScale };
-}
-
-/**
- * Calculate position styles (expensive operation - cached)
- */
-export function calculatePositionStyles(
-    plan: any,
-    scale: number,
-    scaleRatio: number,
-    roomBounds: { width: number; height: number },
-    elementScale: number,
-    lengthScale: number
-): PositionCache {
-    // Get position scaling modes
-    const horizontalScaling: PositionScalingMode = plan.position_scaling_horizontal || "plan";
-    const verticalScaling: PositionScalingMode = plan.position_scaling_vertical || "plan";
-    
-    // Calculate position scale factors
-    const getPositionScale = (mode: PositionScalingMode): number => {
-        if (scaleRatio === 0) return scale;
-        
-        switch (mode) {
-            case "element":
-                return 1 + (scale - 1) * scaleRatio;
-            case "fixed":
-                return 1;
-            case "plan":
-            default:
-                return scale;
-        }
-    };
-    
-    const horizontalPositionScale = getPositionScale(horizontalScaling);
-    const verticalPositionScale = getPositionScale(verticalScaling);
-    
-    // Calculate percentage-based positions
-    const style: Record<string, string> = {
-        position: 'absolute'
-    };
-
-    if (plan.left !== undefined) {
-        if (typeof plan.left === 'string' && plan.left.includes('%')) {
-            style.left = plan.left;
-        } else if (typeof plan.left === 'number') {
-            const scaledLeft = plan.left * horizontalPositionScale;
-            const percentage = (scaledLeft / (roomBounds.width * scale)) * 100;
-            style.left = `${percentage}%`;
-        }
-    }
-    
-    if (plan.top !== undefined) {
-        if (typeof plan.top === 'string' && plan.top.includes('%')) {
-            style.top = plan.top;
-        } else if (typeof plan.top === 'number') {
-            const scaledTop = plan.top * verticalPositionScale;
-            const percentage = (scaledTop / (roomBounds.height * scale)) * 100;
-            style.top = `${percentage}%`;
-        }
-    }
-    
-    if (plan.right !== undefined) {
-        if (typeof plan.right === 'string' && plan.right.includes('%')) {
-            style.right = plan.right;
-        } else if (typeof plan.right === 'number') {
-            const scaledRight = plan.right * horizontalPositionScale;
-            const percentage = (scaledRight / (roomBounds.width * scale)) * 100;
-            style.right = `${percentage}%`;
-        }
-    }
-    
-    if (plan.bottom !== undefined) {
-        if (typeof plan.bottom === 'string' && plan.bottom.includes('%')) {
-            style.bottom = plan.bottom;
-        } else if (typeof plan.bottom === 'number') {
-            const scaledBottom = plan.bottom * verticalPositionScale;
-            const percentage = (scaledBottom / (roomBounds.height * scale)) * 100;
-            style.bottom = `${percentage}%`;
-        }
-    }
-
-    // Calculate transform-origin
-    const horizontalOrigin = plan.left !== undefined ? 'left' : 
-                            plan.right !== undefined ? 'right' : 'center';
-    const verticalOrigin = plan.top !== undefined ? 'top' : 
-                          plan.bottom !== undefined ? 'bottom' : 'center';
-    const transformOrigin = `${horizontalOrigin} ${verticalOrigin}`;
-
-    // Calculate transform
-    const transform = elementScale !== 1 ? `scale(${elementScale})` : '';
-    
-    // Build style string
-    let styleString = Object.entries(style)
-        .map(([k, v]) => `${k}: ${v}`)
-        .join('; ');
-
-    // Lengths along the plan (door/window bars) follow the plan scale, not the element scale
-    styleString += `; --shp-length-scale: ${lengthScale}`;
-
-    // Apply custom styles
-    if (plan.style) {
-        const customStyles = typeof plan.style === 'string'
-            ? plan.style
-            : Object.entries(plan.style)
-                .map(([k, v]) => `${k}: ${v}`)
-                .join('; ');
-
-        if (customStyles) {
-            styleString += `; ${customStyles}`;
-        }
-    }
-
-    return {
-        style,
-        transformOrigin,
-        transform,
-        styleString
-    };
 }
 
 /**
@@ -973,32 +847,6 @@ export function renderElements(options: ElementRendererOptions): unknown[] {
     }
     
     return renderedElements;
-}
-
-/**
- * Calculate room bounding box
- */
-export function getRoomBounds(room: Room): { minX: number; minY: number; maxX: number; maxY: number; width: number; height: number } {
-    if (!room.boundary || room.boundary.length === 0) {
-        return { minX: 0, minY: 0, maxX: 100, maxY: 100, width: 100, height: 100 };
-    }
-    
-    const xs = room.boundary.map(p => p[0]);
-    const ys = room.boundary.map(p => p[1]);
-    
-    const minX = Math.min(...xs);
-    const minY = Math.min(...ys);
-    const maxX = Math.max(...xs);
-    const maxY = Math.max(...ys);
-    
-    return {
-        minX,
-        minY,
-        maxX,
-        maxY,
-        width: maxX - minX,
-        height: maxY - minY
-    };
 }
 
 /**

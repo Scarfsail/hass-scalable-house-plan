@@ -112,6 +112,7 @@ export class PinchZoomController {
      * Called from the overview's updated() lifecycle hook after each render.
      * Resets zoom/pan if the base scale changes (e.g. window resize), otherwise
      * re-clamps pan to the (potentially new) viewport dimensions.
+     * Returns whether the zoom or the pan changed, so that what is rendered is out of date.
      */
     public updateBaseScale(
         baseScaleX: number,
@@ -120,7 +121,7 @@ export class PinchZoomController {
         viewportH: number,
         contentW: number,
         contentH: number
-    ): void {
+    ): boolean {
         const scaleChanged =
             Math.abs(this._baseScaleX - baseScaleX) > 0.001 ||
             Math.abs(this._baseScaleY - baseScaleY) > 0.001;
@@ -132,6 +133,7 @@ export class PinchZoomController {
         this._contentW = contentW;
         this._contentH = contentH;
 
+        const { _userZoom: zoom, _panX: panX, _panY: panY } = this;
         if (scaleChanged) {
             this._userZoom = MIN_USER_ZOOM;
             this._panX = 0;
@@ -139,6 +141,7 @@ export class PinchZoomController {
         } else {
             this._clampPan();
         }
+        return this._userZoom !== zoom || this._panX !== panX || this._panY !== panY;
     }
 
     private _handleTouchStart(e: TouchEvent): void {
