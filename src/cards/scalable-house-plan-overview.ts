@@ -27,13 +27,17 @@ export class ScalableHousePlanOverview extends LitElement {
     @property({ attribute: false }) public selectedElementKey?: string | null;
     @property({ attribute: false }) public electricity?: ElectricityModel;  // Set while the electricity view is open
     @property({ attribute: false }) public electricityLimits!: number[];
-    @property({ attribute: false }) public electricityHighlight?: PlanHighlight;  // What a breaker or a box powers
+    @property({ attribute: false }) public electricityHighlight?: PlanHighlight;  // The way to the selected device or box
+    @property({ attribute: false }) public electricityRoomIndex?: number;  // The room open in the electricity panel
 
     @state() private _createCardElement: CreateCardElement = null;
     // Cache for element cards across all rooms (key: entity_id, value: card element)
     private _elementCards: Map<string, any> = new Map();
     private previousViewport = { width: 0, height: 0 };
     private _zoomController: PinchZoomController | null = null;
+    // The space changes without the window too, when the electricity panel opens beside the plan
+    private _resizeObserver = new ResizeObserver(() => this._handleResize());
+    private _measuredSize = { width: 0, height: 0 };
     // Scale/viewport values computed in willUpdate() and consumed by render() and updated()
     private _lastScaleX = 1.0;
     private _lastScaleY = 1.0;
@@ -54,11 +58,13 @@ export class ScalableHousePlanOverview extends LitElement {
 
     async connectedCallback() {
         super.connectedCallback();
+        this._resizeObserver.observe(this);
         this._createCardElement = await getCreateCardElement();
     }
 
     disconnectedCallback() {
         super.disconnectedCallback();
+        this._resizeObserver.disconnect();
         this._zoomController?.detach();
         this._zoomController = null;
     }
@@ -69,6 +75,7 @@ export class ScalableHousePlanOverview extends LitElement {
         const clientRect = this.getBoundingClientRect();
         const fitIntoHeight = clientRect.height;
         const fitIntoWidth = clientRect.width;
+        this._measuredSize = { width: fitIntoWidth, height: fitIntoHeight };
 
         const viewportHeight = window.innerHeight;
         const viewportWidth = window.innerWidth;
@@ -107,7 +114,7 @@ export class ScalableHousePlanOverview extends LitElement {
         }
 
         if (this._zoomController && this._lastVisibleW > 0) {
-            this._zoomController.updateBaseScale(
+            const isTransformChanged = this._zoomController.updateBaseScale(
                 this._lastScaleX,
                 this._lastScaleY,
                 this._lastVisibleW,
@@ -115,6 +122,7 @@ export class ScalableHousePlanOverview extends LitElement {
                 this.config?.image_width ?? 0,
                 this.config?.image_height ?? 0
             );
+            if (isTransformChanged) this.requestUpdate();
         }
     }
 
@@ -140,7 +148,7 @@ export class ScalableHousePlanOverview extends LitElement {
                     <img src="${this.config.image}" style="width: ${this.config.image_width}px; height: ${this.config.image_height}px; display: block;" />
                     ${this.electricity ? this._renderElectricityLayer(this.electricity) : nothing}
                     ${rooms}
-                    ${this.electricityHighlight ? this._renderElectricityHighlight(this.electricityHighlight) : nothing}
+                    ${this.electricityHighlight || this.electricityRoomIndex !== undefined ? this._renderElectricityHighlight() : nothing}
                 </div>
             </div>
         `;
@@ -182,22 +190,30 @@ export class ScalableHousePlanOverview extends LitElement {
                 .size=${{ width: this.config!.image_width, height: this.config!.image_height }}
                 .scale=${{ scaleX: this._lastScaleX, scaleY: this._lastScaleY }}
                 .narrow=${this._isNarrow}
-                .plain=${!!this.electricityHighlight}
-                .editorMode=${this.editorMode}
+                .highlight=${this.electricityHighlight}
                 .onRoomClick=${this.onRoomClick}
             ></electricity-layer-shp>
         `;
     }
 
-    private _renderElectricityHighlight(highlight: PlanHighlight) {
+    private _renderElectricityHighlight() {
         return html`
             <electricity-highlight-shp
+                .hass=${this.hass}
                 .planRooms=${this.config!.rooms}
-                .highlight=${highlight}
+                .openRoomIndex=${this.electricityRoomIndex}
+                .highlight=${this.electricityHighlight}
                 .size=${{ width: this.config!.image_width, height: this.config!.image_height }}
                 .scale=${{ scaleX: this._lastScaleX, scaleY: this._lastScaleY }}
             ></electricity-highlight-shp>
         `;
+    }
+
+    private _handleResize() {
+        const { width, height } = this.getBoundingClientRect();
+        if (width !== this._measuredSize.width || height !== this._measuredSize.height) {
+            this.requestUpdate();
+        }
     }
 
     private _getRoomClickHandler(room: Room, index: number): () => void {

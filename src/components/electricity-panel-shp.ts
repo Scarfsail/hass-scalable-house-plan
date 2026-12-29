@@ -1,151 +1,204 @@
 import { LitElement, css, html, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import type { HomeAssistant } from "../../types/ha";
-import { getLocalizeFunction, localizeCount } from "../localize";
+import type { ScalableHousePlanConfig } from "../cards/scalable-house-plan";
+import { getLocalizeFunction, type LocalizeFunction } from "../localize";
+import { getRoomName } from "../utils/area-helpers";
 import {
+    DEFAULT_DEVICE_ICON,
+    computeRoomTree,
     formatPower,
+    getBoxSections,
+    getRoomsByPower,
+    getSharedNodes,
     type BoxReading,
-    type DeviceSelection,
+    type ElectricityList,
     type ElectricityModel,
-    type PlanTarget,
+    type ElectricitySelection,
     type RoomTree,
+    type TreeSection,
 } from "../utils/electricity";
-import { electricityStyles } from "./electricity-ui";
+import { electricityStyles, renderGauge } from "./electricity-ui";
 import "./electricity-tree-shp";
 
-/** Beside the room's picture: its power, how many devices use it, their tree, and the distribution boxes in the room. */
+/** Beside the plan: the house's rooms by power and its distribution boxes, or the devices of one room. */
 @customElement("electricity-panel-shp")
 export class ElectricityPanel extends LitElement {
     // Static styles
-    static styles = [electricityStyles, css`
+    static styles = [...electricityStyles, css`
         :host {
+            --electricity-header-height: 60px;
             display: block;
+            isolation: isolate;
             box-sizing: border-box;
             overflow-y: auto;
-            padding: 16px 12px;
+            padding: 0 10px 16px;
             background: var(--card-background-color);
             color: var(--primary-text-color);
             font-size: 15px;
         }
 
-        .total {
-            font-size: 30px;
-            font-weight: 500;
+        .header {
+            position: sticky;
+            top: 0;
+            z-index: 1;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            box-sizing: border-box;
+            min-height: var(--electricity-header-height);
+            padding: 0 6px;
+            background: var(--card-background-color);
         }
 
-        .title,
-        .counts,
+        .title {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .room-name {
+            font-size: 18px;
+            font-weight: 500;
+            overflow-wrap: anywhere;
+        }
+
+        .total {
+            font-size: 22px;
+            font-weight: 500;
+            white-space: nowrap;
+        }
+
+        .close {
+            padding: 8px;
+            --mdc-icon-size: 22px;
+        }
+
+        .label,
         .empty {
             color: var(--secondary-text-color);
             font-size: 13px;
         }
 
-        .counts {
-            margin-bottom: 12px;
-        }
-
-        .boxes {
-            margin-top: 20px;
+        .list > .label {
+            padding: 10px 6px 6px;
         }
     `];
 
     // Private properties
-    private _placedIds: ReadonlySet<string> = new Set();
+    private _localize!: LocalizeFunction;
+    private _tree?: RoomTree;  // Of the open room, computed when what it depends on changes
 
     // Public properties
     @property({ attribute: false }) public hass!: HomeAssistant;
     @property({ attribute: false }) public electricity!: ElectricityModel;
-    @property({ attribute: false }) public tree!: RoomTree;
-    @property({ attribute: false }) public roomIndex!: number;
-    @property({ attribute: false }) public selection?: DeviceSelection;
-    @property({ attribute: false }) public onSelect!: (selection: DeviceSelection | undefined) => void;
+    @property({ attribute: false }) public config!: ScalableHousePlanConfig;
+    @property({ attribute: false }) public limits!: number[];
+    /** The open room; the whole house without it. */
+    @property({ attribute: false }) public roomIndex?: number;
+    @property({ attribute: false }) public selection?: ElectricitySelection;
+    @property({ attribute: false }) public onSelect!: (selection: ElectricitySelection | undefined) => void;
     @property({ attribute: false }) public onOpenRoom!: (roomIndex: number) => void;
-    @property({ attribute: false }) public onShowOnPlan!: (target: PlanTarget) => void;
-    /** On a narrow card, to a device in the room's picture. */
-    @property({ attribute: false }) public onShowInRoom?: () => void;
+    @property({ attribute: false }) public onCloseRoom!: () => void;
 
     // State properties
-    @state() private _unfoldedBoxes: ReadonlySet<string> = new Set();
+    @state() private _isSharedUnfolded = false;
 
     // Lifecycle methods
     willUpdate(changedProperties: Map<string, unknown>) {
-        if (changedProperties.has("tree")) {
-            this._placedIds = new Set(this.tree.placed.flatMap(({ deviceIds }) => deviceIds));
+        this._localize = getLocalizeFunction(this.hass);
+        if (["electricity", "config", "roomIndex"].some((key) => changedProperties.has(key))) {
+            this._tree = this.roomIndex === undefined ? undefined
+                : computeRoomTree(this.electricity, this.hass, this.config.rooms[this.roomIndex], this.config.element_defaults);
         }
     }
 
     // Render method
     render() {
-        const localize = getLocalizeFunction(this.hass);
-        const total = this.electricity.rooms[this.roomIndex]?.total;
-        const { counts, sections, boxes } = this.tree;
-        const countTexts = (Object.keys(counts) as (keyof RoomTree["counts"])[])
-            .filter((key) => counts[key] > 0)
-            .map((key) => localize(`electricity.count_${key}`).replace("{count}", counts[key].toString()));
+        const { roomIndex, electricity } = this;
+        const total = roomIndex === undefined ? electricity.house : electricity.rooms[roomIndex]?.total;
         return html`
-            ${total ? html`
-                <div class="title">${localize("electricity.uses_now")}</div>
-                <div class="total">${formatPower(total)}</div>
-            ` : nothing}
-            <div class="counts">${countTexts.join(" · ")}</div>
-            ${sections.length > 0 ? this._renderTree() : html`<div class="empty">${localize("electricity.no_devices")}</div>`}
-            ${boxes.length > 0 ? html`
-                <div class="boxes">
-                    <div class="title">${localize("electricity.boxes_in_room")}</div>
-                    ${boxes.map((box) => this._renderBox(box))}
+            <div class="header">
+                <div class="title">
+                    ${total ? html`<div class="label">${this._localize("electricity.uses_now")}</div>` : nothing}
+                    <div class="room-name">${roomIndex === undefined
+                        ? this._localize("electricity.house") : getRoomName(this.hass, this.config.rooms[roomIndex])}</div>
                 </div>
-            ` : nothing}
+                ${total ? html`<div class="total">${formatPower(total)}</div>` : nothing}
+                ${roomIndex === undefined ? nothing : html`
+                    <button class="close" title=${this._localize("electricity.show_house")} @click=${this.onCloseRoom}>
+                        <ha-icon icon="mdi:close"></ha-icon>
+                    </button>
+                `}
+            </div>
+            ${this._tree ? this._renderRoom(this._tree) : this._renderHouse()}
         `;
     }
 
     // Private helper methods
-    private _renderTree(box?: RoomTree["boxes"][number]) {
+    private _renderHouse() {
+        const { rooms, shared, boxes } = this.electricity;
+        return html`
+            <div class="list">
+                <div class="label">${this._localize("electricity.rooms_by_power")}</div>
+                ${getRoomsByPower(this.electricity).map((index) => {
+                    const { total, largest } = rooms[index]!;
+                    return html`
+                        <button class="row room using" data-room-index=${index} @click=${() => this.onOpenRoom(index)}>
+                            ${renderGauge(total, this.electricity.house, this.limits)}
+                            <ha-icon icon=${largest?.device.icon ?? DEFAULT_DEVICE_ICON}></ha-icon>
+                            <span class="text">${getRoomName(this.hass, this.config.rooms[index])}</span>
+                            <span class="value">${formatPower(total)}</span>
+                        </button>
+                    `;
+                })}
+                ${shared.devices.length > 0 ? html`
+                    <button class="row shared" aria-expanded=${this._isSharedUnfolded} @click=${this._toggleShared}>
+                        ${renderGauge(shared.total, this.electricity.house, this.limits)}
+                        <ha-icon icon="mdi:share-variant-outline"></ha-icon>
+                        <span class="text">${this._localize("electricity.shared")}</span>
+                        <span class="value">${formatPower(shared.total)}</span>
+                    </button>
+                    ${this._isSharedUnfolded ? this._renderTree("shared", [{ nodes: getSharedNodes(this.electricity) }]) : nothing}
+                ` : nothing}
+            </div>
+            ${this._renderBoxes("electricity.boxes", boxes)}
+        `;
+    }
+
+    private _renderRoom({ sections, boxes }: RoomTree) {
+        return html`
+            ${sections.length > 0 ? this._renderTree("tree", sections) : html`<div class="empty">${this._localize("electricity.no_devices")}</div>`}
+            ${this._renderBoxes("electricity.boxes_in_room", boxes)}
+        `;
+    }
+
+    private _renderBoxes(title: string, boxes: BoxReading[]) {
+        return boxes.length === 0 ? nothing : html`
+            <div class="list">
+                <div class="label">${this._localize(title)}</div>
+                ${this._renderTree("boxes", getBoxSections(this.electricity, boxes, this.selection))}
+            </div>
+        `;
+    }
+
+    private _renderTree(list: ElectricityList, sections: TreeSection[]) {
         return html`
             <electricity-tree-shp
+                class=${list}
                 .hass=${this.hass}
                 .electricity=${this.electricity}
-                .sections=${this.tree.sections}
-                .box=${box}
-                .roomIndex=${this.roomIndex}
+                .limits=${this.limits}
+                .sections=${sections}
+                .list=${list}
                 .selection=${this.selection}
                 .onSelect=${this.onSelect}
-                .onOpenRoom=${this.onOpenRoom}
-                .onShowOnPlan=${this.onShowOnPlan}
-                .onShowInRoom=${this.onShowInRoom}
-                .placedIds=${this._placedIds}
             ></electricity-tree-shp>
         `;
     }
 
-    private _renderBox(box: RoomTree["boxes"][number]) {
-        const localize = getLocalizeFunction(this.hass);
-        const { box: { id, displayName, backedUp }, breakerCount, isUnreachable, total } = box.reading;
-        const isUnfolded = this._unfoldedBoxes.has(id);
-        const notes = isUnreachable ? [localize("electricity.box_unreachable")] : [
-            breakerCount > 0 ? localizeCount(localize, "electricity.breakers", breakerCount) : "",
-            backedUp === null ? "" : localize(backedUp ? "electricity.backed_up" : "electricity.grid_only"),
-        ].filter(Boolean);
-        return html`
-            <button class="row box" aria-expanded=${isUnfolded} @click=${() => this._toggleBox(box.reading)}>
-                <ha-icon icon=${isUnfolded ? "mdi:chevron-down" : "mdi:chevron-right"}></ha-icon>
-                <span class="text">
-                    <span class="name">${displayName}</span>
-                    ${notes.length > 0 ? html`<span class="note">${notes.join(" · ")}</span>` : nothing}
-                </span>
-                <span class="value">${isUnreachable ? localize("electricity.unreachable") : formatPower(total)}</span>
-            </button>
-            ${isUnfolded ? html`
-                <div class="buttons">
-                    <button class="show-on-plan" @click=${() => this.onShowOnPlan({ boxId: id })}>${localize("electricity.show_on_plan")}</button>
-                </div>
-                ${this._renderTree(box)}
-            ` : nothing}
-        `;
-    }
-
-    private _toggleBox({ box }: BoxReading) {
-        const unfolded = new Set(this._unfoldedBoxes);
-        if (!unfolded.delete(box.id)) unfolded.add(box.id);
-        this._unfoldedBoxes = unfolded;
-    }
+    private _toggleShared = () => {
+        this._isSharedUnfolded = !this._isSharedUnfolded;
+        // The way of a device that is no longer listed would stay on the plan
+        if (!this._isSharedUnfolded && this.selection?.list === "shared") this.onSelect(undefined);
+    };
 }

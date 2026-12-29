@@ -1,31 +1,31 @@
 # Electricity view
 
-The normal plan shows what is on. The electricity view shows the same plan with what **uses power now**: every room is coloured by its watts, with the house's total in the corner, and rooms whose breakers are off are marked. A room shows its devices as a tree, from the distribution box down to the device.
+The normal plan shows what is on. The electricity view shows the same plan with what **uses power now**: every room is coloured by its watts, with the house's total in the corner, and rooms whose breakers are off are marked. A panel beside the plan lists the rooms by power, or the devices of one room as a tree from the distribution box down. Select anything in it and the plan shows where it is connected.
 
 It needs [Helman](https://github.com/Scarfsail/hass-helman) 5.134 or newer with a house power sensor, because the card takes the devices, their power sensors and their breakers from Helman. Without it there is no switch and nothing changes. Helman's devices are read when the page loads, so reload it after changing them.
 
 ![Willow Lane in the electricity view](../assets/images/electricity-view.png){ .shot }
 
-*A car is charging in the garage, the kitchen uses more than 300 W, the terrace has its sockets switched off, and the kids' room has no power at all. The Utility room is a dashboard room, so it stays as it is.*
+*A car is charging in the garage, the kitchen uses more than 300 W, the terrace has its sockets switched off, and the kids' room has no power at all. The Utility room is a dashboard room, so it stays as it is. The panel shows the house.*
 
 ## The switch
 
-Two buttons, a plan and a bolt, switch between the normal plan and the electricity view. On the overview they float in a corner with the **house's power** beside the bolt; in a room they are at the right end of the header with the **room's power**. The watts are there in the normal view too.
+Two buttons, a plan and a bolt, switch between the normal plan and the electricity view. On the plan they float in a corner with the **house's power** beside the bolt; in a room's detail they are at the right end of the header with the **room's power**. The watts are there in the normal view too.
 
-The chosen view carries over when you open or close a room.
+The bolt in a room's detail leads to the plan with that room in the panel. The plan button always returns to the normal plan, whatever is open.
 
-The view returns to the normal plan by itself, 2 minutes after the last touch by default, so a wall tablet doesn't stay in it. An open room closes with it. The time doesn't run while Helman's device detail is open.
+The view returns to the normal plan by itself, 2 minutes after the last touch by default, so a wall tablet doesn't stay in it. An open room closes with it. The time doesn't run while Helman's device detail is open, and with a room open the view also waits until a Home Assistant dialog over it is closed.
 
 ## What the plan shows
 
 The picture is dimmed and the usual elements are hidden. Rooms with [`show_as_dashboard`](../dashboards.md) stay as they are, with their elements and taps.
 
 - **Colour**: yellow from 50 W, orange from 300 W, red from 1000 W by default.
-- **Label**: a coloured room's watts, with the icon of the device that uses the most. On a card narrower than 600 pixels only rooms from the second limit (orange) have a label.
+- **Label**: a coloured room's watts, with the icon of the device that uses the most. When the plan itself is narrower than 600 pixels, only rooms from the second limit (orange) have a label.
 - **≈** before the watts: more than half of them is Helman's estimate, not a reading.
-- **Small box icon**: there is a [distribution box](#rooms-with-a-distribution-box) in the room.
+- **Small box icon**: there is a [distribution box](#distribution-boxes) in the room.
 
-A tap opens the room in the card, also in a room with `detail_view` or `elements_clickable_on_overview`. Holding does nothing: nothing can be switched from the coloured rooms.
+A tap opens the room in the [panel](#the-panel), also a room with `detail_view` or `elements_clickable_on_overview`. Holding does nothing: nothing can be switched from the coloured rooms. A room with `show_as_dashboard` opens its usual detail, controls included, over the view.
 
 ### Rooms without power
 
@@ -43,56 +43,72 @@ A breaker that Home Assistant can't reach is not taken as off.
 
 A room needs an [area](rooms-and-areas.md#linking-a-room-to-an-area). Its power is what the devices Helman counts in that area use, the same as in Helman's own list grouped by areas. A device with others under it, such as a breaker or a smart plug, adds only what it reads beyond them, so no watt counts twice.
 
-**Shared between rooms**, beside the switch, is what devices that serve two or more areas use without counting in one of them, for example the unmeasured rest of a breaker for the lights of several rooms. Tap it to list the devices with their areas.
+**Shared between rooms**, below the rooms in the panel, is what devices that serve two or more areas use without counting in one of them, for example the unmeasured rest of a breaker for the lights of several rooms. Tap it to list the devices with all their areas and the watts that count as shared.
 
 The rooms and the shared power need not add up to the house. Devices without an area, or in an area that is not on the plan, are in neither, and the house's meter also reads what Helman has no device for.
 
-## A room
+## The panel
+
+The panel is always there in the electricity view, 380 pixels wide at the right of the plan. On a card narrower than 800 pixels it is under the plan, which keeps the top 44% of the card.
+
+Without an open room it shows **the house**: the rooms that use at least 1 W, the largest first, then the power shared between rooms and the distribution boxes. Tap a room in the list or on the plan to open it. The cross, or another tap on the open room in the plan, returns to the house. Back returns to what the panel showed before: the room opened before this one, with nothing selected, or the house. Only a room with `show_as_dashboard` opens its usual detail also on that tap.
+
+The coloured bar behind a row is its share of the house's power now, in the colours of the rooms. It is a plain share, so a charging car makes the others small. There is none below 1 W or while the house's power is not known.
+
+![The electricity view on a phone](../assets/images/electricity-phone.png){ .shot width="320" }
+
+### A room
 
 ![The living room in the electricity view](../assets/images/electricity-room.png){ .shot }
 
-*The floor lamp is selected: it hangs on the breaker for lights in the backed-up box in the Utility room.*
+*The TV is selected: it hangs on a smart plug, on the living room's breaker for sockets, in the backed-up box in the Utility room.*
 
-Beside the room is one tree: distribution box, breaker, smart plug, device. It has the devices that serve the room's area and those whose element is placed in the room, with everything above them. Above it are the room's power and how many of its devices use power, are off or idle, have no power or can't be reached.
+A room is one tree: distribution box, breaker, smart plug, device. It has the devices that serve the room's area and those whose element is placed in the room, with everything above them. The open room has a white outline on the plan.
 
-- **Distribution box**: a battery marks one that is backed up. Tap it to open the room where the box is, if that room is on the plan.
+- **Distribution box**: a battery marks one that is backed up.
 - **Breakers** for lights come first, then those for sockets, then the rest. **Own breaker** is one appliance alone on its breaker.
 - **Under a breaker** are its devices in this room, the largest first. **Other things** is what the breaker reads beyond its devices. When Helman can't tell which room that belongs to, the row says so and the room's power doesn't include it. The last line unfolds the breaker's devices in other rooms.
 - **On the plan, but not in Helman**: lights, switches, fans, climate and media players placed in the room that Helman has no device for.
 
+The colours mean the same for breakers and for every other device. The line that leads to a row has its colour too, dashed when it is off or has no power.
+
 | Row | Meaning |
 | --- | --- |
-| **27 W**, yellow icon | Uses power, from 1 W. With "≈" it is Helman's estimate. |
-| **0 W** or **—**, grey | Uses nothing, or there is no reading. |
+| **27 W**, yellow | Uses power, from 1 W. With "≈" it is Helman's estimate. Without a reading of its own it is the sum of what is under it. |
+| **0 W**, white (dark in a light theme) | Uses nothing now, for example a plug that is on with nothing running, or a closed gate. |
+| **On**, white (dark in a light theme) | Switched on, with no reading. |
 | **Off**, grey | Switched off. |
-| **Off**, orange | A breaker, or a plug with devices under it, that cuts their power. |
-| **No power**, orange | Something above it is off. |
+| **—**, grey | There is no reading. |
 | **?**, grey | Home Assistant can't reach it. |
-| **On**, green | A breaker for a room or for several devices, with its total and number of rooms under the name. |
+| **Off**, red | A breaker, or a plug with devices under it, that cuts their power. |
+| **No power**, red | Something above it is off. |
 
 "Off in Night mode" under the name means that Helman's current house mode switches the device off.
 
-The room's elements that belong to a Helman device show its icon, name and state in their usual places. A [door or gate](../elements/door-window.md) is found by its `control_entity` too. Devices in a [group](../elements/group.md) or an [info box](../elements/info-box.md) are in the tree only. The other elements are hidden.
+### Distribution boxes
 
-A tap on a row or an icon **selects** the device and marks the way to it; a breaker marks the icons of everything on it. Nothing is switched. The buttons under the row open the device's **Details** in Helman and, for a breaker, [show it on the plan](#show-on-the-plan).
+![A distribution box and everything it powers](../assets/images/electricity-boxes.png){ .shot }
 
-A room with `show_as_dashboard` opened from the plan shows its usual detail, controls included. Opened through a distribution box it shows the tree.
+*The backed-up box in the Utility room is selected. It also feeds the box in the garage.*
 
-On a card narrower than 800 pixels the tree and the picture are in two tabs, **List** and **Room**. *Room* shows only the way to the selected device under the picture.
-
-### Rooms with a distribution box
-
-![The Utility room with two distribution boxes](../assets/images/electricity-boxes.png){ .shot }
-
-Under the tree, every box in the room unfolds to what feeds it, the boxes it feeds and its devices with their rooms. A box shows the power of its own devices, without the boxes it feeds.
+The house lists all distribution boxes, and a room those that are in it. Select one to list its breakers and other devices with their rooms. "Fed by" names the box above it.
 
 **"Not reachable. It may be switched off"** means that Home Assistant reaches none of the box's breakers and nothing in it uses power. The box may have been switched off by hand, or the network may be down: from Home Assistant both look the same.
 
-### Show on the plan
+## The way on the plan
 
-![What the breaker for air conditioning powers](../assets/images/electricity-on-plan.png){ .shot }
+![What the breaker for lights powers](../assets/images/electricity-breaker.png){ .shot }
 
-The plan marks every room that the breaker powers, with a dashed line from its box, and solid lines between the boxes on the way to it. For a box it marks the rooms of all its devices and of the boxes below it. A box that is not on the plan is left out of the lines. Tap the label at the edge to close it.
+*The breaker for lights is selected. It serves four rooms.*
+
+A tap on a device, a breaker or a box in the panel **selects** it and shows its way on the plan at once. A second tap unselects it. Nothing is switched. **Details** in the selected row opens the device's detail in Helman, or Home Assistant's more-info for a device that Helman doesn't know. Folding the list with the selected row unselects it.
+
+- **Blue lines** lead from the distribution box to every room the selected thing serves, and between the boxes on the way. The arrow is at the end that gets the power. For a box they also lead to the boxes below it and to their rooms.
+- **Moving pulses** mean that at least 1 W goes that way, and they are faster with more power. When it isn't known which of the rooms uses the power, the lines to all of them move; for a box that is decided for each of its breakers on its own. With reduced motion set in the system the lines stay still.
+- **The device's icon** is where its element is in the room, or in the middle of a room without one. A [door or gate](../elements/door-window.md) is found by its `control_entity` too. Devices in a [group](../elements/group.md) or an [info box](../elements/info-box.md) have no place of their own. Devices that serve several rooms have no icon.
+- **The other rooms** are faint.
+
+A box that is not on the plan is left out: the lines start at the nearest box above it that is, and without one the rooms are only marked. So are devices that Helman doesn't know.
 
 ## Options
 
@@ -110,8 +126,8 @@ electricity_view:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `position` | `bottom_right` | The corner of the switch on the overview: `top_left`, `top_right`, `bottom_left` or `bottom_right`. `hidden` removes the switch, also from the rooms, and with it the whole view. |
-| `offset_x` | `2` | Distance from the side, in % of the card's width (0 to 40). Use the offsets to keep the switch clear of something on your plan. |
-| `offset_y` | `3` | Distance from the top or bottom, in % of the card's height (0 to 40). |
+| `position` | `bottom_right` | The corner of the plan with the switch: `top_left`, `top_right`, `bottom_left` or `bottom_right`. `hidden` removes the switch, also from the rooms, and with it the whole view. |
+| `offset_x` | `2` | Distance from the side, in % of the plan's width (0 to 40). Use the offsets to keep the switch clear of something on your plan. |
+| `offset_y` | `3` | Distance from the top or bottom, in % of the plan's height (0 to 40). |
 | `return_after` | `2` | Minutes after the last touch before the normal plan returns. `0` never returns. It is off while you edit the dashboard. |
 | `limits` | `[50, 300, 1000]` | The watts from which a room is yellow, orange and red. |

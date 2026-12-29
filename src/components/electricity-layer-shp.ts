@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing, svg } from "lit";
 import { customElement, property } from "lit/decorators.js";
 import type { Room } from "../cards/types";
 import { actionHandler, type ActionHandlerEvent } from "../utils/action-handler";
-import { DEFAULT_DEVICE_ICON, LIMIT_COLORS, formatPower, getPowerLevel, type RoomElectricity } from "../utils/electricity";
+import { DEFAULT_DEVICE_ICON, LIMIT_COLORS, formatPower, getPowerLevel, type PlanHighlight, type RoomElectricity } from "../utils/electricity";
 import { calculatePolygonLabelPoint } from "../utils/room-color-helpers";
 import { BOX_ICON } from "./electricity-ui";
 
@@ -43,6 +43,20 @@ export class ElectricityLayer extends LitElement {
 
         .hatch {
             pointer-events: none;
+        }
+
+        /* Beside the way to the selected device or box */
+        .faint .room {
+            fill-opacity: 0.2;
+            stroke-opacity: 0.33;
+        }
+
+        .faint .hatch {
+            opacity: 0.33;
+        }
+
+        .label.faint {
+            opacity: 0.5;
         }
 
         /* Placed by its centre and scaled back, as the plan is scaled differently in width and height */
@@ -103,18 +117,19 @@ export class ElectricityLayer extends LitElement {
     @property({ attribute: false }) public scale!: { scaleX: number; scaleY: number };
     /** On a narrow card a room is labelled from the second limit. */
     @property({ type: Boolean, reflect: true }) public narrow = false;
-    /** Only dimmed, under what a breaker or a box powers. */
-    @property({ type: Boolean }) public plain = false;
-    @property({ type: Boolean }) public editorMode = false;
+    /** The way to the selected device or box: the rooms are faint under it, and its own have no labels. */
+    @property({ attribute: false }) public highlight?: PlanHighlight;
     @property({ attribute: false }) public onRoomClick!: (room: Room, index: number) => void;
 
     // Render method
     render() {
         const { width, height } = this.size;
         const { scaleX, scaleY } = this.scale;
+        const { rooms = [], boxes = [], icon } = this.highlight ?? {};
+        const onWay = new Set([...rooms, ...boxes.map(({ room }) => room), icon?.room]);
         return html`
             ${svg`
-                <svg width=${width} height=${height} viewBox="0 0 ${width} ${height}">
+                <svg class=${this.highlight ? 'faint' : ''} width=${width} height=${height} viewBox="0 0 ${width} ${height}">
                     <defs>
                         <pattern id="hatch" width="9" height="9" patternUnits="userSpaceOnUse"
                                  patternTransform="scale(${1 / scaleX} ${1 / scaleY}) rotate(45)">
@@ -125,15 +140,15 @@ export class ElectricityLayer extends LitElement {
                     ${this.planRooms.map((room, index) => room.show_as_dashboard ? nothing : this._renderRoom(room, index))}
                 </svg>
             `}
-            ${this.plain ? nothing : this.planRooms.map((room, index) =>
-                room.show_as_dashboard ? nothing : this._renderLabel(room, this.electricity[index]))}
+            ${this.planRooms.map((room, index) =>
+                room.show_as_dashboard || onWay.has(index) ? nothing : this._renderLabel(room, this.electricity[index]))}
         `;
     }
 
     // Private helper methods
     private _renderRoom(room: Room, index: number) {
         const points = room.boundary.map((point) => point.join(',')).join(' ');
-        const electricity = this.plain ? undefined : this.electricity[index];
+        const electricity = this.electricity[index];
         const level = electricity ? getPowerLevel(electricity.total.power, this.limits) : 0;
         return svg`
             <polygon
@@ -155,7 +170,7 @@ export class ElectricityLayer extends LitElement {
         const { x, y } = calculatePolygonLabelPoint(room.boundary);
         const { scaleX, scaleY } = this.scale;
         return html`
-            <div class="label" style="left: ${x}px; top: ${y}px; transform: translate(-50%, -50%) scale(${1 / scaleX}, ${1 / scaleY})">
+            <div class="label ${this.highlight ? 'faint' : ''}" style="left: ${x}px; top: ${y}px; transform: translate(-50%, -50%) scale(${1 / scaleX}, ${1 / scaleY})">
                 ${hasPower ? html`
                     <div class="power">
                         <ha-icon icon=${largest?.device.icon ?? DEFAULT_DEVICE_ICON}></ha-icon>
@@ -177,11 +192,5 @@ export class ElectricityLayer extends LitElement {
         event.stopPropagation();
         if (event.detail.action !== 'tap') return;
         this.onRoomClick(room, index);
-        if (this.editorMode) {
-            // Tell the editor which room is open, as a normal room does
-            window.dispatchEvent(new CustomEvent('scalable-house-plan-room-preview', {
-                detail: { roomIndex: index, showPreview: true }
-            }));
-        }
     }
 }

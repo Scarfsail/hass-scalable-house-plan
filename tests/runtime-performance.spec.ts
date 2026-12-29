@@ -886,10 +886,12 @@ test.describe("Scalable House Plan - electricity view", () => {
     };
 
     const toggle = (page: Page) => page.locator("electricity-switch-shp");
-    const floatingBar = (page: Page) => page.locator(".electricity-bar");
+    const planArea = (page: Page) => page.locator("scalable-house-plan .plan-area").first();
     const layer = (page: Page) => page.locator("electricity-layer-shp");
     const labels = (page: Page) => layer(page).locator(".power");
     const detail = (page: Page) => page.locator("scalable-house-plan-detail");
+    const panel = (page: Page) => page.locator("electricity-panel-shp");
+    const panelTitle = (page: Page) => panel(page).locator(".room-name");
     const electricityOpen = (page: Page) => page.evaluate(() => (window as any).__shp.el._electricityView as boolean);
     const serviceCalls = (page: Page) => page.evaluate(() => (window as any).__shp.calls.map((call: any) => call.args));
     const historyView = (page: Page) => page.evaluate(() => window.history.state?.view);
@@ -956,13 +958,47 @@ test.describe("Scalable House Plan - electricity view", () => {
         await settle(page);
     }
 
-    /** The browser's back button. */
-    async function goBack(page: Page): Promise<void> {
-        await page.evaluate(async () => {
-            const popped = new Promise((resolve) => window.addEventListener("popstate", resolve, { once: true }));
-            window.history.back();
-            await popped;
+    async function tap(page: Page, target: Locator): Promise<void> {
+        await target.click();
+        await settle(page);
+    }
+
+    async function hold(page: Page, x: number, y: number): Promise<void> {
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.clock.runFor(1_000);
+        await page.mouse.up();
+        await settle(page);
+    }
+
+    async function setCardWidth(page: Page, width: number): Promise<void> {
+        await page.locator("scalable-house-plan").first().evaluate((el: HTMLElement, width) => { el.style.width = `${width}px`; }, width);
+    }
+
+    /** Marks the plan's own history entry, to see whether the card left all of its own. */
+    async function markPlanEntry(page: Page): Promise<void> {
+        await page.evaluate(() => window.history.replaceState({ plan: true }, ""));
+    }
+
+    async function expectPlanEntry(page: Page): Promise<void> {
+        await expect.poll(() => page.evaluate(() => window.history.state?.plan)).toBe(true);
+    }
+
+    /** What Home Assistant does when it opens a dialog; the browser's back button closes it. */
+    async function openDialogEntry(page: Page): Promise<void> {
+        await page.evaluate(() => {
+            window.history.replaceState({ ...window.history.state, opensDialog: true }, "");
+            window.history.pushState({ dialog: "ha-more-info-dialog" }, "");
         });
+    }
+
+    /** The browser's back button, or a jump over several entries. */
+    async function goBack(page: Page, entries = 1): Promise<void> {
+        await page.evaluate(async (entries) => {
+            const popped = new Promise((resolve) => window.addEventListener("popstate", resolve, { once: true }));
+            window.history.go(-entries);
+            await popped;
+        }, entries);
         await settle(page);
     }
 
@@ -985,26 +1021,25 @@ test.describe("Scalable House Plan - electricity view", () => {
 
         await setConfig(page, {});
         await select(page, "electricity");
-        await expect(layer(page)).toHaveCount(1);
-        await floatingBar(page).locator(".shared-power").click();
-        await expect(page.locator("electricity-shared-shp")).toHaveCount(1);
+        await tapRoom(page, 0);
+        await expect(panel(page)).toHaveCount(1);
         await setConfig(page, { position: "hidden" });
         await expect(layer(page)).toHaveCount(0);
+        await expect(panel(page)).toHaveCount(0);
         expect(await returnTimerRuns(page)).toBe(false);
 
-        // Brought back by an option left empty, the view opens without the list
+        // Brought back by an option left empty, the view opens with the house
         await setConfig(page, { position: null, limits: null });
         await select(page, "electricity");
         await expect(layer(page)).toHaveCount(1);
-        await expect(page.locator("electricity-shared-shp")).toHaveCount(0);
+        await expect(panel(page).locator(".close")).toHaveCount(0);
     });
 
     test("the switch sits in every corner with its offsets, and shows the house's power", async ({ page }) => {
         await setupElectricity(page);
         await expect(toggle(page)).toHaveText("1.6 kW");
-        const card = (await page.locator("scalable-house-plan").first().boundingBox())!;
         const distances = async () => {
-            const box = (await toggle(page).boundingBox())!;
+            const [box, card] = [(await toggle(page).boundingBox())!, (await planArea(page).boundingBox())!];
             return {
                 left: (box.x - card.x) / card.width * 100,
                 right: (card.x + card.width - box.x - box.width) / card.width * 100,
@@ -1016,7 +1051,7 @@ test.describe("Scalable House Plan - electricity view", () => {
         expect(defaults.right).toBeCloseTo(2, 0);
         expect(defaults.bottom).toBeCloseTo(3, 0);
 
-        // Also beside the shared power, which is on the inner side
+        // Beside the panel it is in the corner of the plan
         await select(page, "electricity");
         for (const vertical of ["top", "bottom"] as const) {
             for (const horizontal of ["left", "right"] as const) {
@@ -1028,7 +1063,7 @@ test.describe("Scalable House Plan - electricity view", () => {
         }
     });
 
-    test("the plan: colours, labels, dashboard rooms and the shared power", async ({ page }) => {
+    test("the plan: colours, labels and dashboard rooms", async ({ page }) => {
         await setupElectricity(page);
         const rooms = page.locator("scalable-house-plan-overview scalable-house-plan-room");
         await expect(rooms).toHaveCount(3);
@@ -1044,21 +1079,239 @@ test.describe("Scalable House Plan - electricity view", () => {
         await expect(layer(page).locator(".room").first()).toHaveAttribute("fill", "#ffc83d");
         await expect(toggle(page)).toHaveText("1.6 kW");
 
-        const shared = floatingBar(page).locator(".shared-power");
-        await expect(shared).toContainText("18 W");
-        await shared.click();
-        const list = page.locator("electricity-shared-shp .device");
-        await expect(list).toHaveCount(1);
-        await expect(list).toContainText("pump");
-        await expect(list).toContainText(`${AREA_A}, ${AREA_B}`);
-        await page.locator("electricity-shared-shp .close").click();
-        await expect(list).toHaveCount(0);
-
         await select(page, "plan");
         await expect(rooms).toHaveCount(3);
         await expect(rooms.first().locator("state-icon-shp")).toHaveCount(1);
         await expect(layer(page)).toHaveCount(0);
-        await expect(shared).toHaveCount(0);
+        await expect(panel(page)).toHaveCount(0);
+    });
+
+    test("the panel shows the house: rooms by power with their gauges, and the shared devices", async ({ page }) => {
+        await setupElectricity(page);
+        await select(page, "electricity");
+        await expect(panelTitle(page)).toHaveText("Celý dům");
+        await expect(panel(page).locator(".total")).toHaveText("1.6 kW");
+        const rooms = panel(page).locator(".row.room");
+        expect(await rooms.evaluateAll((rows) => rows.map((row) => (row as HTMLElement).dataset.roomIndex))).toEqual(["2", "0"]);
+        await expect(rooms.first()).toContainText("700 W");
+        await expect(rooms.first().locator("ha-icon")).toHaveJSProperty("icon", "mdi:power-plug");
+        const share = await rooms.first().evaluate((row) => row.querySelector(".gauge")!.getBoundingClientRect().width / row.getBoundingClientRect().width);
+        expect(share).toBeCloseTo(700 / 1649, 2);
+
+        const shared = panel(page).locator(".row.shared");
+        await expect(shared).toContainText("18 W");
+        const devices = panel(page).locator("electricity-tree-shp.shared .device");
+        await expect(devices).toHaveCount(0);
+        await tap(page, shared);
+        await expect(devices).toHaveCount(1);
+        await expect(devices).toContainText("pump");
+        await expect(devices).toContainText(`${AREA_A}, ${AREA_B}`);
+        // It has no box, so it has no way, only its rooms
+        await tap(page, devices);
+        await expect(page.locator("electricity-highlight-shp .room")).toHaveCount(2);
+        await expect(page.locator("electricity-highlight-shp .line")).toHaveCount(0);
+        // Folded, the list takes the selection with it
+        await tap(page, shared);
+        await expect(devices).toHaveCount(0);
+        await expect(page.locator("electricity-highlight-shp")).toHaveCount(0);
+
+        // Without the house's reading there is no gauge
+        await push(page, { "sensor.shp_house": { state: "unavailable" } });
+        await idle(page);
+        await expect(panel(page).locator(".total")).toHaveCount(0);
+        await expect(rooms).toHaveCount(2);
+        await expect(panel(page).locator(".gauge")).toHaveCount(0);
+    });
+
+    test("the shared list names all rooms of a device, the list of its box only two", async ({ page }) => {
+        const areaIds = [AREA_A, AREA_B, AREA_C, "shp_area_d"];
+        await setupElectricity(page, { tree: {
+            ...TREE,
+            boxes: [{ id: "main", displayName: "Main box", areaId: AREA_C, fedBy: "grid_line", backedUp: false }],
+            devices: [device("pump", areaIds, { boxId: "main" })],
+        } });
+        await select(page, "electricity");
+        await tap(page, panel(page).locator(".row.shared"));
+        await expect(panel(page).locator(".shared .device .note")).toHaveText(areaIds.join(", "));
+        await tap(page, panel(page).locator(".boxes .row.box"));
+        await expect(panel(page).locator(".boxes .device .note")).toHaveText(`${AREA_A}, ${AREA_B} a další (2)`);
+    });
+
+    test("a tap opens a room in the panel; the same tap and the cross return to the house from all opened rooms at once", async ({ page }) => {
+        await setupElectricity(page);
+        await markPlanEntry(page);
+        await select(page, "electricity");
+        const outline = page.locator("electricity-highlight-shp .open-room");
+        const closings = [() => tapRoom(page, 0), () => tap(page, panel(page).locator(".close"))];
+        for (const close of closings) {
+            await tapRoom(page, 1);
+            await tapRoom(page, 0);
+            await expect(panelTitle(page)).toHaveText(livingRoom.name);
+            await expect(outline).toHaveAttribute("data-room-index", "0");
+            await expect(detail(page)).toHaveCount(0);
+            expect(await historyView(page)).toBe("electricity-room");
+            await close();
+            await expect(panelTitle(page)).toHaveText("Celý dům");
+            await expect(outline).toHaveCount(0);
+            await expectPlanEntry(page);
+        }
+        await tap(page, panel(page).locator(".row.room[data-room-index='0']"));
+        await expect(panelTitle(page)).toHaveText(livingRoom.name);
+        await goBack(page);
+        await expect(panelTitle(page)).toHaveText("Celý dům");
+        await expectPlanEntry(page);
+    });
+
+    test("Back goes through the rooms opened in the panel, without a selected device, to the house", async ({ page }) => {
+        await setupElectricity(page);
+        await markPlanEntry(page);
+        await select(page, "electricity");
+        const openRooms = async () => {
+            await tapRoom(page, 0);
+            await tap(page, panel(page).locator(".device[data-device-id=tv] .select"));
+            await tapRoom(page, 1);
+            await tapRoom(page, 0);
+            await tap(page, panel(page).locator(".device[data-device-id=tv] .select"));
+        };
+        await openRooms();
+        for (const name of ["Kids' room", livingRoom.name, "Celý dům"]) {
+            await goBack(page);
+            await expect(panelTitle(page)).toHaveText(name);
+            await expect(panel(page).locator(".selected")).toHaveCount(0);
+        }
+        await expectPlanEntry(page);
+
+        // Over two entries at once
+        await openRooms();
+        await goBack(page, 2);
+        await expect(panelTitle(page)).toHaveText(livingRoom.name);
+        await expect(panel(page).locator(".selected")).toHaveCount(0);
+        await goBack(page);
+        await expect(panelTitle(page)).toHaveText("Celý dům");
+        await expectPlanEntry(page);
+    });
+
+    test("Back returns to a room left open while another view of the dashboard was shown", async ({ page }) => {
+        await setupElectricity(page);
+        await select(page, "electricity");
+        await tapRoom(page, 0);
+        await tapRoom(page, 1);
+        // Home Assistant keeps the card, and shows the view again with an entry of its own
+        await page.evaluate(() => window.history.pushState({ plan: true }, ""));
+        await tapRoom(page, 0);
+        await goBack(page);
+        await expect(panelTitle(page)).toHaveText("Kids' room");
+        await expectPlanEntry(page);
+    });
+
+    test("the plan keeps its size beside the panel, under it on a narrow card, and after the window is resized", async ({ page }) => {
+        await page.setViewportSize({ width: 1500, height: 720 });
+        await setupElectricity(page);
+        /** The picture fills `space`, once the browser has told the plan its new size. */
+        const expectFilled = (space: Locator) => expect(async () => {
+            const [box, picture] = [(await space.boundingBox())!, (await page.locator("#overview-content > img").boundingBox())!];
+            for (const key of ["x", "y", "width", "height"] as const) expect(picture[key]).toBeCloseTo(box[key], 0);
+        }).toPass({ timeout: 5_000 });
+        const boxes = async () => {
+            await expectFilled(planArea(page));
+            const [card, plan, side] = await Promise.all([page.locator("scalable-house-plan").first(), planArea(page), panel(page)]
+                .map(async (l) => (await l.boundingBox())!));
+            return { card, plan, side };
+        };
+        await select(page, "electricity");
+        const wide = await boxes();
+        expect(wide.side.width).toBe(380);
+        expect(wide.side.height).toBe(wide.card.height);
+        expect(wide.plan.width).toBeCloseTo(wide.card.width - 380, 0);
+
+        for (const width of [800, 799]) {
+            await setCardWidth(page, width);
+            await settle(page);
+            const { card, plan, side } = await boxes();
+            expect(card.width).toBe(width);
+            expect(plan.width).toBeCloseTo(width === 800 ? 420 : 799, 0);
+            expect(plan.height / card.height).toBeCloseTo(width === 800 ? 1 : 0.44, 2);
+            if (width === 799) {
+                expect(side.y).toBeCloseTo(plan.y + plan.height, 0);
+                expect(side.height).toBeCloseTo(card.height * 0.56, 0);
+            }
+            // Every coloured room can still be tapped
+            for (const index of [0, 1]) {
+                await tapRoom(page, index);
+                await expect(page.locator("electricity-highlight-shp .open-room")).toHaveAttribute("data-room-index", String(index));
+            }
+            await goBack(page, 2);
+        }
+
+        await page.locator("scalable-house-plan").first().evaluate((el: HTMLElement) => { el.style.width = ""; });
+        await page.setViewportSize({ width: 1300, height: 600 });
+        await settle(page);
+        expect((await boxes()).plan.width).toBeLessThan(wide.plan.width);
+        await select(page, "plan");
+        await expectFilled(page.locator("scalable-house-plan").first());
+    });
+
+    test("a short card is not made higher, wide or narrow", async ({ page }) => {
+        await page.setViewportSize({ width: 1500, height: 720 });
+        await setupElectricity(page);
+        await page.locator("scalable-house-plan").first().evaluate((el: HTMLElement) => { el.style.height = "300px"; });
+        await select(page, "electricity");
+        for (const [width, planHeight, panelHeight] of [[1000, 300, 300], [700, 132, 168]]) {
+            await setCardWidth(page, width);
+            await settle(page);
+            expect((await planArea(page).boundingBox())!.height).toBeCloseTo(planHeight, 0);
+            expect((await panel(page).boundingBox())!.height).toBeCloseTo(panelHeight, 0);
+        }
+    });
+
+    test("a card that keeps its size draws the part of the plan in a resized window", async ({ page }) => {
+        await setupElectricity(page);
+        await page.locator("scalable-house-plan").first().evaluate((el: HTMLElement) => { el.style.height = "2000px"; });
+        await page.setViewportSize({ width: 1280, height: 700 });
+        const visible = () => page.locator("#overview-viewport").evaluate((el) => parseFloat((el as HTMLElement).style.height));
+        const resized = async () => {
+            // The observer reports in a frame, the card waits for the end of the resizing
+            await page.evaluate(() => (window as any).__shp.el.onResize());
+            await page.clock.runFor(200);
+            await settle(page);
+            return visible();
+        };
+        const before = await resized();
+        await page.setViewportSize({ width: 1280, height: 500 });
+        expect(await resized()).toBeCloseTo(before - 200, 0);
+    });
+
+    test("on a phone the card stays as high as in the normal view", async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await setupElectricity(page);
+        const height = async (target: Locator) => (await target.boundingBox())!.height;
+        const card = page.locator("scalable-house-plan").first();
+        const before = await height(card);
+        await select(page, "electricity");
+        expect(await height(card)).toBe(before);
+        expect(await height(planArea(page))).toBeCloseTo(before * 0.44, 0);
+        expect(await height(panel(page))).toBeCloseTo(before * 0.56, 0);
+        await select(page, "plan");
+        expect(await height(card)).toBe(before);
+    });
+
+    test("a zoomed plan is whole again after switching to the view and back", async ({ page }) => {
+        await setupElectricity(page);
+        const picture = page.locator("#overview-content > img");
+        const overview = await page.locator("scalable-house-plan-overview").elementHandle();
+        for (const button of ["electricity", "plan"] as const) {
+            const plan = (await planArea(page).boundingBox())!;
+            await page.mouse.move(plan.x + 50, plan.y + 50);
+            await page.keyboard.down("Control");
+            await page.mouse.wheel(0, -300);
+            await page.keyboard.up("Control");
+            await expect.poll(async () => (await picture.boundingBox())!.width).toBeGreaterThan(plan.width * 1.5);
+            await select(page, button);
+            const [space, box] = [(await planArea(page).boundingBox())!, (await picture.boundingBox())!];
+            for (const key of ["x", "y", "width", "height"] as const) expect(box[key]).toBeCloseTo(space[key], 0);
+        }
+        // The same element all the time
+        expect(await overview!.evaluate((el) => el.isConnected)).toBe(true);
     });
 
     test("a room named \"Kids' room\" without power is hatched in its place", async ({ page }) => {
@@ -1107,31 +1360,101 @@ test.describe("Scalable House Plan - electricity view", () => {
         await expect(labels(page)).toHaveText(["≈ 139 W"]);
     });
 
-    test("the view carries over into a room and back", async ({ page }) => {
+    test("the bolt in a room leads to it in the panel, the plan button to the normal plan", async ({ page }) => {
         await setupElectricity(page);
-        await select(page, "electricity");
+        await markPlanEntry(page);
         await openDetail(page);
+        await expect(toggle(page)).toHaveText("≈ 139 W");
+        await expect(detail(page).locator("state-icon-shp")).toHaveCount(1);
+        await select(page, "electricity");
+        await expect(detail(page)).toHaveCount(0);
         await expect(toggle(page)).toHaveCount(1);
         await expect(toggle(page).locator(".electricity")).toHaveAttribute("aria-pressed", "true");
-        await expect(toggle(page)).toHaveText("≈ 139 W");
-        await expect(detail(page).locator("electricity-panel-shp")).toHaveCount(1);
-        await expect(detail(page).locator("state-icon-shp")).toHaveCount(0);
-        await closeDetail(page);
-        await expect(layer(page)).toHaveCount(1);
+        await expect(panelTitle(page)).toHaveText(livingRoom.name);
+        await goBack(page);
+        await expect(panelTitle(page)).toHaveText("Celý dům");
+        await expectPlanEntry(page);
 
-        // Switched in the room, it is switched on the plan too
-        await openDetail(page);
+        await tapRoom(page, 0);
+        await tapRoom(page, 1);
+        await tapRoom(page, 0);
         await select(page, "plan");
-        await expect(detail(page).locator("electricity-panel-shp")).toHaveCount(0);
-        await expect(detail(page).locator("state-icon-shp")).toHaveCount(1);
-        await closeDetail(page);
+        await expect(panel(page)).toHaveCount(0);
+        await expect(detail(page)).toHaveCount(0);
         await expect(layer(page)).toHaveCount(0);
+        await expectPlanEntry(page);
+
+        // In the view again it starts with the house; without an entry of its own the card leaves the history alone
+        await select(page, "electricity");
+        await expect(panelTitle(page)).toHaveText("Celý dům");
+        await select(page, "plan");
+        await expect(layer(page)).toHaveCount(0);
+        await expectPlanEntry(page);
+    });
+
+    test("a dashboard room opens its own view from the plan, and in the panel from the list", async ({ page }) => {
+        await setupElectricity(page);
+        await markPlanEntry(page);
+        await select(page, "electricity");
+        await tap(page, panel(page).locator(".row.room[data-room-index='2']"));
+        await expect(panelTitle(page)).toHaveText(garage.name);
+        await expect(detail(page)).toHaveCount(0);
+        await goBack(page);
+
+        const openDashboardRoom = async () => {
+            const box = (await page.locator("scalable-house-plan-overview scalable-house-plan-room .room-polygon").boundingBox())!;
+            await page.mouse.click(box.x + box.width / 2, box.y + box.height / 4);
+            await settle(page);
+            await expect(detail(page).locator("state-icon-shp")).toHaveCount(1);
+        };
+        // Over the open room; Back returns to it, also after the bolt has opened the dashboard room in the panel
+        for (const openRoom of [true, false]) {
+            if (openRoom) {
+                await tapRoom(page, 0);
+                await tap(page, panel(page).locator(".device[data-device-id=tv] .select"));
+                await openDashboardRoom();
+                await goBack(page);
+                await expect(detail(page)).toHaveCount(0);
+                await expect(panelTitle(page)).toHaveText(livingRoom.name);
+                await expect(panel(page).locator(".selected")).toHaveCount(1);
+            }
+            await openDashboardRoom();
+            await toggle(page).locator(".electricity").click();
+            await expect.poll(() => historyView(page)).toBe("electricity-room");
+            await settle(page);
+            await expect(detail(page)).toHaveCount(0);
+            await expect(panelTitle(page)).toHaveText(garage.name);
+            await expect(panel(page).locator(".selected")).toHaveCount(0);
+            // Over itself in the panel the bolt only closes it
+            await openDashboardRoom();
+            await toggle(page).locator(".electricity").click();
+            await expect.poll(() => historyView(page)).toBe("electricity-room");
+            await settle(page);
+            await expect(detail(page)).toHaveCount(0);
+            await expect(panelTitle(page)).toHaveText(garage.name);
+            await goBack(page);
+            if (openRoom) {
+                await expect(panelTitle(page)).toHaveText(livingRoom.name);
+                await expect(panel(page).locator(".selected")).toHaveCount(0);
+                await goBack(page);
+            }
+            await expect(panelTitle(page)).toHaveText("Celý dům");
+            await expectPlanEntry(page);
+        }
+
+        await tapRoom(page, 0);
+        await tapRoom(page, 1);
+        await openDashboardRoom();
+        await select(page, "plan");
+        await expect(detail(page)).toHaveCount(0);
+        await expect(panel(page)).toHaveCount(0);
+        await expectPlanEntry(page);
+        expect(await serviceCalls(page)).toEqual([]);
     });
 
     test("a phone-wide room header keeps the back button, the badge and the switch inside", async ({ page }) => {
         await page.setViewportSize({ width: 360, height: 740 });
         await setupElectricity(page, { rooms: [{ ...ROOMS[0], name: "Children's bedroom upstairs" }, ...ROOMS.slice(1)] });
-        await select(page, "electricity");
         await openDetail(page);
         await expect(toggle(page)).toHaveText("≈ 139 W");
         await push(page, { "sensor.shp_tv": power(1600) });
@@ -1182,11 +1505,13 @@ test.describe("Scalable House Plan - electricity view", () => {
         await expect(labels(page)).toHaveText(["≈ 60 W"]);
         expect(await computations(() => openDetail(page))).toBe(0);
         expect(await computations(publish(70))).toBe(1);
-        await expect(toggle(page)).toHaveText("≈ 70 W");
+        await expect(panel(page).locator(".total")).toHaveText("≈ 70 W");
 
         // An open room without the switch
+        await select(page, "plan");
         expect(await computations(async () => {
             await setConfig(page, { position: "hidden" });
+            await openDetail(page);
             await publish(90)();
         })).toBe(0);
         await expect(detail(page)).toHaveCount(1);
@@ -1194,54 +1519,43 @@ test.describe("Scalable House Plan - electricity view", () => {
 
     test("tap and hold on a room make no service call", async ({ page }) => {
         await setupElectricity(page);
-        const center = await (async () => {
-            await select(page, "electricity");
-            return roomCenter(page, 0);
-        })();
-        const hold = async () => {
-            await page.mouse.move(...center);
-            await page.mouse.down();
-            await page.clock.runFor(600);
-            await page.mouse.up();
-            await settle(page);
-        };
-
-        await hold();
-        await expect(detail(page)).toHaveCount(0);
+        await select(page, "electricity");
+        const center = await roomCenter(page, 0);
+        await hold(page, ...center);
+        await expect(panelTitle(page)).toHaveText("Celý dům");
         await page.mouse.click(...center);
         await settle(page);
-        await expect(detail(page)).toHaveCount(1);
+        await expect(panelTitle(page)).toHaveText(livingRoom.name);
         expect(await serviceCalls(page)).toEqual([]);
 
         // The same hold on the normal plan toggles the room's light
-        await closeDetail(page);
         await select(page, "plan");
-        await hold();
+        const room = (await page.locator("scalable-house-plan-overview .room-polygon").first().boundingBox())!;
+        await hold(page, room.x + room.width / 2, room.y + room.height * 0.75);
         expect(await serviceCalls(page)).toEqual([["light", "turn_on", { entity_id: LIGHT }]]);
     });
 
-    test("a room with detail_view opens in this card from the electricity view only", async ({ page }) => {
+    test("a room with detail_view opens in the panel from the electricity view only", async ({ page }) => {
         const [usualRoom, clickableRoom, dashboardRoom] = ROOMS;
         await setupElectricity(page, { rooms: [{ ...usualRoom, detail_view: DETAIL_VIEW }, clickableRoom, dashboardRoom] });
         await select(page, "electricity");
-        const center = await roomCenter(page, 0);
         // The second one has elements_clickable_on_overview too
-        for (const index of [0, 1]) {
+        for (const [index, name] of [[0, livingRoom.name], [1, "Kids' room"]] as const) {
             await tapRoom(page, index);
-            await expect(detail(page)).toHaveCount(1);
-            expect(await historyView(page)).toBe("room-detail");
-            await closeDetail(page);
+            await expect(panelTitle(page)).toHaveText(name);
+            expect(await historyView(page)).toBe("electricity-room");
         }
         expect(await serviceCalls(page)).toEqual([]);
 
         await select(page, "plan");
         expect(page.url()).not.toContain(DETAIL_VIEW);
-        await page.mouse.click(...center);
+        const room = (await page.locator("scalable-house-plan-overview .room-polygon").first().boundingBox())!;
+        await page.mouse.click(room.x + room.width / 2, room.y + room.height * 0.75);
         await expect(page).toHaveURL(DETAIL_VIEW);
         await expect(detail(page)).toHaveCount(0);
     });
 
-    test("in Editor mode a tapped room stays open when the config changes", async ({ page }) => {
+    test("in the card editor a room in the panel is no preview, and the bolt clears that of a previewed room", async ({ page }) => {
         await page.route("**/helman_frontend/**", (route) => route.abort());
         await openTestDashboard(page);
         // Without elements, so that nothing in the preview can be switched
@@ -1255,14 +1569,61 @@ test.describe("Scalable House Plan - electricity view", () => {
         const preview = page.locator("hui-dialog-edit-card scalable-house-plan");
         await editor.locator('.icon-button:has(ha-icon[icon="mdi:pencil"])').first().click();
         await expect(preview.locator(".edit-mode-badge")).toHaveCount(1);
+        const [plan, side] = [preview.locator("scalable-house-plan-overview"), preview.locator("electricity-panel-shp")];
         await preview.locator("electricity-switch-shp .electricity").click();
+        // The preview has no height of its own: the panel is under the plan, not over it
+        const [planBox, sideBox] = [(await plan.boundingBox())!, (await side.boundingBox())!];
+        expect(sideBox.y).toBeCloseTo(planBox.y + planBox.height, 0);
+        expect(sideBox.height).toBeGreaterThan(planBox.height);
         await preview.locator("electricity-layer-shp .room").first().click();
-        await expect(preview.locator("scalable-house-plan-detail")).toHaveCount(1);
-        expect(await editor.evaluate((el: any) => el._previewRoomIndex)).toBe(0);
+        await expect(side.locator(".room-name")).toHaveText(livingRoom.name);
+        expect(await editor.evaluate((el: any) => el._previewRoomIndex)).toBeNull();
+        await expect(preview.locator("scalable-house-plan-detail")).toHaveCount(0);
 
-        await editor.evaluate((el: any) => el._configChanged());
-        await preview.evaluate((el: any) => el.updateComplete);
-        await expect(preview.locator("scalable-house-plan-detail")).toHaveCount(1);
+        // The editor's eye opens the normal detail
+        await editor.evaluate((el: any) => el._applyRoomPreview(1, true));
+        await expect(preview.locator("scalable-house-plan-detail .room-name")).toHaveText("Kids' room");
+        await preview.locator("scalable-house-plan-detail electricity-switch-shp .electricity").click();
+        await expect.poll(() => editor.evaluate((el: any) => el._previewRoomIndex)).toBeNull();
+        await editor.evaluate((el: any) => { el._config = { ...el._config, max_scale: 9 }; el._configChanged(); });
+        await expect(preview.locator("scalable-house-plan-detail")).toHaveCount(0);
+    });
+
+    test("in edit mode the bolt in a previewed room stays in the view after the next config changes", async ({ page }) => {
+        await setupElectricity(page);
+        const setEditorConfig = (changes: object) => page.evaluate((changes) => {
+            const el = (window as any).__shp.el;
+            el.setConfig({ ...el.config, ...changes });
+        }, changes).then(() => settle(page));
+        await page.evaluate(() => {
+            window.history.replaceState({ plan: true }, "", "?edit=1");
+            window.addEventListener("scalable-house-plan-room-preview", (event) => ((window as any).__shp.previews ??= []).push((event as CustomEvent).detail));
+        });
+        await select(page, "electricity");
+        await tapRoom(page, 0);
+        // The editor's eye opens the normal detail, also over the panel
+        await setEditorConfig({ _previewRoomIndex: 1 });
+        await expect(detail(page).locator(".room-name")).toHaveText("Kids' room");
+        await select(page, "electricity");
+        expect(await page.evaluate(() => (window as any).__shp.previews)).toEqual([{ roomIndex: 1, showPreview: false }]);
+        for (const changes of [{ _previewRoomIndex: null }, { max_scale: 9 }]) {
+            await setEditorConfig(changes);
+            await expect(detail(page)).toHaveCount(0);
+            await expect(panelTitle(page)).toHaveText("Kids' room");
+        }
+        // A room that is gone closes
+        await setEditorConfig({ rooms: ROOMS.slice(0, 1) });
+        await expect(panelTitle(page)).toHaveText("Celý dům");
+
+        // So does one with another in its place, with the device selected in it
+        await tapRoom(page, 0);
+        await tap(page, panel(page).locator(".device[data-device-id=tv] .select"));
+        await setEditorConfig({ rooms: ROOMS });
+        await expect(panel(page).locator(".selected")).toHaveCount(1);
+        await setEditorConfig({ rooms: [ROOMS[1], ROOMS[0], ROOMS[2]] });
+        await expect(panelTitle(page)).toHaveText("Celý dům");
+        await expect(page.locator("electricity-highlight-shp")).toHaveCount(0);
+        await expectPlanEntry(page);
     });
 
     test.describe("a room and its distribution boxes", () => {
@@ -1305,17 +1666,19 @@ test.describe("Scalable House Plan - electricity view", () => {
             "switch.shp_washer": { state: "on" }, "sensor.shp_washer": power(0),
         };
 
-        const panel = (page: Page) => page.locator("electricity-panel-shp");
-        const row = (page: Page, id: string) => panel(page).locator(`.row[data-device-id=${id}]`);
-        const icons = (page: Page) => page.locator("electricity-room-shp .device");
-        const icon = (page: Page, id: string) => page.locator(`electricity-room-shp [data-device-id=${id}]`);
-        const branch = (page: Page) => page.locator(".branch");
-        const highlight = (page: Page) => page.locator("electricity-highlight-shp");
-        const highlightLabel = (page: Page) => page.locator(".plan-highlight");
+        const row = (page: Page, id: string) => panel(page).locator(`.tree .row[data-device-id=${id}]`);
+        const boxRow = (page: Page, list: "tree" | "boxes", id: string) => panel(page).locator(`.${list} .row[data-box-id=${id}]`);
+        const selected = (page: Page) => panel(page).locator(".selected");
+        const way = (page: Page) => page.locator("electricity-highlight-shp");
+        const lines = (page: Page) => way(page).locator(".line");
+        const pulses = (page: Page) => way(page).locator(".pulses");
+        const boxMarkers = (page: Page) => way(page).locator(".marker.box");
+        const icon = (page: Page) => way(page).locator(".marker.selected-device");
+        const markedRooms = (page: Page) => way(page).locator(".room").evaluateAll((items) => items.map((item) => (item as SVGElement).dataset.roomIndex));
         const deviceIds = (rows: Locator) => rows.evaluateAll((items) => items.map((item) => (item as HTMLElement).dataset.deviceId));
 
-        async function openPlan(page: Page, rooms = PLACED_ROOMS as object[]): Promise<void> {
-            await setupElectricity(page, { tree: ROOM_TREE, rooms });
+        async function openPlan(page: Page): Promise<void> {
+            await setupElectricity(page, { tree: ROOM_TREE, rooms: PLACED_ROOMS });
             await push(page, ROOM_STATES);
             await idle(page);
             await select(page, "electricity");
@@ -1324,95 +1687,235 @@ test.describe("Scalable House Plan - electricity view", () => {
         async function openRoom(page: Page): Promise<void> {
             await openPlan(page);
             await tapRoom(page, 0);
-            await expect(panel(page)).toHaveCount(1);
+            await expect(panelTitle(page)).toHaveText(livingRoom.name);
         }
 
-        async function tap(page: Page, target: Locator): Promise<void> {
-            await target.click();
-            await settle(page);
+        async function expectSelected(page: Page, target: Locator): Promise<void> {
+            await expect(selected(page)).toHaveCount(1);
+            await expect(target).toHaveClass(/selected/);
         }
 
-        async function hold(page: Page, x: number, y: number): Promise<void> {
-            await page.mouse.move(x, y);
-            await page.mouse.down();
-            await page.clock.runFor(1_000);
-            await page.mouse.up();
-            await settle(page);
+        /** The middle of something on the plan, in the picture's pixels. */
+        async function placeOf(page: Page, target: Locator): Promise<[number, number]> {
+            const [box, picture] = [(await target.boundingBox())!, (await page.locator("#overview-content > img").boundingBox())!];
+            return [(box.x + box.width / 2 - picture.x) / picture.width * 1360, (box.y + box.height / 2 - picture.y) / picture.height * 849];
         }
 
-        async function setCardWidth(page: Page, width: number): Promise<void> {
-            await page.locator("scalable-house-plan").first().evaluate((el: HTMLElement, width) => { el.style.width = `${width}px`; }, width);
+        async function expectPlace(page: Page, target: Locator, [x, y]: [number, number]): Promise<void> {
+            const place = await placeOf(page, target);
+            expect(Math.abs(place[0] - x)).toBeLessThan(2);
+            expect(Math.abs(place[1] - y)).toBeLessThan(2);
         }
 
-        test("a tap selects both ways, and a breaker marks all its icons", async ({ page }) => {
+        test("every selected row shows its way on the plan at once", async ({ page }) => {
             await openRoom(page);
-            const marked = page.locator("electricity-room-shp .marked");
-            const onWay = panel(page).locator(".on-way");
             expect(await deviceIds(panel(page).locator(".row.device"))).toEqual(["lights", "lamp", "sockets", "first", "second", "gate"]);
-            await expect(detail(page).locator("scalable-house-plan-room")).toHaveCount(0);
+            await expect(lines(page)).toHaveCount(0);
 
+            // From its box in the garage to its element
             await tap(page, row(page, "lamp"));
-            expect(await deviceIds(marked)).toEqual(["lamp"]);
-            // Its box, its breaker and itself
-            await expect(onWay).toHaveCount(3);
-            await expect(panel(page).locator(".buttons button")).toHaveCount(1);
+            await expectSelected(page, row(page, "lamp"));
+            expect(await deviceIds(panel(page).locator(".device.on-way"))).toEqual(["lights", "lamp"]);
+            await expect(boxRow(page, "tree", "main")).toHaveClass(/on-way/);
+            expect(await markedRooms(page)).toEqual(["0"]);
+            await expect(boxMarkers(page)).toHaveCount(1);
+            await expect(lines(page)).toHaveCount(1);
+            await expect(pulses(page)).toHaveCount(1);
+            await expectPlace(page, icon(page), [170, 170]);
 
-            await tap(page, row(page, "sockets"));
-            expect(await deviceIds(marked)).toEqual(["first", "gate"]);
-            await expect(panel(page).locator(".buttons button")).toHaveCount(2);
-
-            await tap(page, icon(page, "lamp"));
-            await expect(row(page, "lamp")).toHaveClass(/selected/);
-            expect(await deviceIds(marked)).toEqual(["lamp"]);
-
-            // An entity that two devices share selects the first
-            await tap(page, icon(page, "first"));
-            await expect(row(page, "first")).toHaveClass(/selected/);
+            // Another device, through the second box
             await tap(page, row(page, "second"));
-            expect(await deviceIds(marked)).toEqual(["first"]);
+            await expectSelected(page, row(page, "second"));
+            await expect(boxMarkers(page)).toHaveCount(2);
+            await expect(lines(page)).toHaveCount(2);
+            await expectPlace(page, icon(page), [270, 270]);
 
-            await tap(page, row(page, "second"));
-            await expect(marked).toHaveCount(0);
-            await expect(onWay).toHaveCount(0);
+            // A closed gate uses nothing, so the lines are still; its place is that of the element it controls
+            await tap(page, row(page, "gate"));
+            await expect(lines(page)).toHaveCount(2);
+            await expect(pulses(page)).toHaveCount(0);
+            await expectPlace(page, icon(page), [430, 330]);
+            await expect(row(page, "gate")).toContainText("0 W");
+
+            await tap(page, row(page, "lights"));
+            expect(await markedRooms(page)).toEqual(["0", "1"]);
+            await expect(lines(page)).toHaveCount(2);
+            await expect(icon(page)).toHaveCount(0);
+
+            // The box: its devices are in every room, and it feeds the other box
+            await tap(page, boxRow(page, "tree", "main"));
+            await expectSelected(page, boxRow(page, "tree", "main"));
+            expect(await markedRooms(page)).toEqual(["0", "1", "2"]);
+            await expect(boxMarkers(page)).toHaveCount(2);
+            await expect(lines(page)).toHaveCount(3);
+            await expect(panelTitle(page)).toHaveText(livingRoom.name);
+
+            // The second tap unselects
+            await tap(page, boxRow(page, "tree", "main"));
+            await expect(selected(page)).toHaveCount(0);
+            await expect(way(page).locator(".room, .marker, .line")).toHaveCount(0);
+            expect(await serviceCalls(page)).toEqual([]);
         });
 
-        test("a tapped icon scrolls the tree to its row, also again", async ({ page }) => {
-            await page.setViewportSize({ width: 1280, height: 420 });
+        test("beside a way the other rooms are faint, and those on it have no label", async ({ page }) => {
+            await openPlan(page);
+            await push(page, { "sensor.shp_sockets": power(700), "sensor.shp_kids_lamp": power(80) });
+            await idle(page);
+            const opacity = () => layer(page).locator(".room").first().evaluate((el) => Number(getComputedStyle(el).fillOpacity));
+            await expect(labels(page)).toHaveCount(2);
+            expect(await opacity()).toBeCloseTo(0.6);
+            await tapRoom(page, 0);
+            await tap(page, row(page, "lamp"));
+            await expect(labels(page)).toHaveText(["80 W"]);
+            await expect(layer(page).locator(".label.faint")).toHaveCount(1);
+            expect(await opacity()).toBeCloseTo(0.2);
+            // Its box is in the other room
+            await tap(page, row(page, "first"));
+            await expect(labels(page)).toHaveCount(0);
+        });
+
+        test("the pulses are faster with more power, and still with reduced motion", async ({ page }) => {
             await openRoom(page);
-            const scrollTop = () => panel(page).evaluate((el) => el.scrollTop);
-            expect(await scrollTop()).toBe(0);
-            for (let i = 0; i < 2; i++) {
-                await tap(page, icon(page, "gate"));
-                expect(await scrollTop()).toBeGreaterThan(0);
-                await expect(row(page, "gate")).toBeInViewport({ ratio: 1 });
-                await panel(page).evaluate((el) => { el.scrollTop = 0; });
+            await tap(page, row(page, "lamp"));
+            const seconds = () => pulses(page).evaluate((el) => parseFloat(getComputedStyle(el).animationDuration));
+            const slow = await seconds();
+            await push(page, { "sensor.shp_lamp": power(400) });
+            await idle(page);
+            expect(await seconds()).toBeLessThan(slow);
+            await page.emulateMedia({ reducedMotion: "reduce" });
+            await expect(pulses(page)).toBeHidden();
+            await expect(lines(page).locator(".beam")).toBeVisible();
+        });
+
+        test("a device of another room is selected from this one, which stays open", async ({ page }) => {
+            await openRoom(page);
+            await tap(page, panel(page).locator(".row.more"));
+            await tap(page, row(page, "kids_lamp"));
+            await expectSelected(page, row(page, "kids_lamp"));
+            expect(await markedRooms(page)).toEqual(["1"]);
+            // In the place of the room's label, which has a box too
+            await expectPlace(page, icon(page), [750, 250]);
+            await expect(panelTitle(page)).toHaveText(livingRoom.name);
+
+            // Folded, the row takes the selection with it, but not that of another row
+            await tap(page, panel(page).locator(".row.more"));
+            await expect(row(page, "kids_lamp")).toHaveCount(0);
+            await expect(way(page).locator(".room, .marker, .line")).toHaveCount(0);
+            await tap(page, panel(page).locator(".row.more"));
+            await tap(page, row(page, "lamp"));
+            await tap(page, panel(page).locator(".row.more"));
+            await expectSelected(page, row(page, "lamp"));
+        });
+
+        test("a box lists its devices while it or one of them is selected, marked only in that list", async ({ page }) => {
+            await openPlan(page);
+            const listed = panel(page).locator(".boxes .row.device");
+            await expect(boxRow(page, "boxes", "sub")).toContainText("Main box");
+            await tap(page, boxRow(page, "boxes", "main"));
+            expect(await deviceIds(listed)).toEqual(["lights", "washer"]);
+            await tap(page, boxRow(page, "boxes", "sub"));
+            expect(await deviceIds(listed)).toEqual(["sockets"]);
+            await tap(page, listed);
+            await expectSelected(page, listed);
+            await tap(page, listed);
+            await expect(listed).toHaveCount(0);
+
+            // The garage has the washer in its tree, and in the box that is there
+            await page.evaluate(() => (window as any).__shp.el._openElectricityRoom(2));
+            await settle(page);
+            await tap(page, boxRow(page, "boxes", "main"));
+            await tap(page, panel(page).locator(".boxes .row[data-device-id=washer]"));
+            await expectSelected(page, panel(page).locator(".boxes .row[data-device-id=washer]"));
+            await tap(page, row(page, "washer"));
+            await expectSelected(page, row(page, "washer"));
+            await expect(listed).toHaveCount(0);
+            expect(await serviceCalls(page)).toEqual([]);
+        });
+
+        test("another room, the house and the normal plan clear the selection", async ({ page }) => {
+            await openRoom(page);
+            const leaving = [() => tapRoom(page, 1), () => tap(page, panel(page).locator(".close")), async () => {
+                await select(page, "plan");
+                await select(page, "electricity");
+            }];
+            for (const leave of leaving) {
+                await tap(page, row(page, "lights"));
+                await expect(lines(page)).toHaveCount(2);
+                await leave();
+                await expect(selected(page)).toHaveCount(0);
+                await expect(lines(page)).toHaveCount(0);
+                await tapRoom(page, 0);
             }
         });
 
-        test("icons keep the places of their elements, a gate's too", async ({ page }) => {
+        test("a coloured room is tapped through a marker; one over a dashboard room does nothing", async ({ page }) => {
             await openPlan(page);
-            await select(page, "plan");
-            await openDetail(page);
-            // The same scale for both: the space beside the panel, without its margin
-            const centers = async (places: Locator) => places.evaluateAll((items) => items.map((item) => {
-                const [box, room] = [item, item.parentElement!].map((el) => el.getBoundingClientRect());
-                return [(box.x - room.x) / room.width, (room.right - box.right) / room.width];
-            }));
-            const elements = await centers(detail(page).locator(".elements-container > .element-wrapper"));
-            await select(page, "electricity");
-            const places = await centers(page.locator("electricity-room-shp .place"));
-            expect(await deviceIds(icons(page))).toEqual(["lamp", "first", "gate"]);
-            expect(places[0][0]).toBeCloseTo(elements[0][0], 2);
-            expect(places[1][0]).toBeCloseTo(elements[1][0], 2);
-            // Placed from the right
-            expect(places[2][1]).toBeCloseTo(elements[2][1], 2);
-            await expect(icon(page, "gate").locator("ha-state-icon")).toHaveCount(1);
-            await expect(icon(page, "gate").locator(".value")).toHaveText("0 W");
+            await push(page, { "light.svetlo_garaz": { state: "off" } });
+            await idle(page);
+            await tapRoom(page, 0);
+            await tap(page, row(page, "first"));
+            const centerOf = async (marker: Locator) => {
+                const box = (await marker.boundingBox())!;
+                return [box.x + box.width / 2, box.y + box.height / 2] as const;
+            };
+            // The first box is in the dashboard room, the second one in the kids' room
+            const [dashboard, coloured] = [await centerOf(boxMarkers(page).first()), await centerOf(boxMarkers(page).last())];
+            await hold(page, ...coloured);
+            await hold(page, ...dashboard);
+            await page.mouse.click(...dashboard);
+            await settle(page);
+            expect(await serviceCalls(page)).toEqual([]);
+            await expect(detail(page)).toHaveCount(0);
+            await expect(panelTitle(page)).toHaveText(livingRoom.name);
+
+            // The rest of the dashboard room keeps its controls, also under the line to the other box
+            const under = [0.08, 0.15].map((part) => [dashboard[0] + (coloured[0] - dashboard[0]) * part, dashboard[1] + (coloured[1] - dashboard[1]) * part]);
+            await hold(page, under[1][0], under[1][1]);
+            expect(await serviceCalls(page)).toEqual([["light", "turn_on", { entity_id: "light.svetlo_garaz" }]]);
+
+            await page.mouse.click(...coloured);
+            await settle(page);
+            await expect(panelTitle(page)).toHaveText("Kids' room");
         });
 
-        test("tap and hold on an icon and on a row make no service call", async ({ page }) => {
+        test("a marker over the border of a dashboard room stops the taps only there", async ({ page }) => {
+            // The lamp is in the middle of the border between the living room and the garage right under it
+            const rooms = [
+                { ...PLACED_ROOMS[0], entities: [{ entity: "light.shp_lamp", plan: { left: 180, top: 280 } }] },
+                PLACED_ROOMS[1],
+                { ...PLACED_ROOMS[2], boundary: [[100, 400], [500, 400], [500, 800], [100, 800]] },
+            ];
+            await setupElectricity(page, { tree: ROOM_TREE, rooms });
+            await push(page, { ...ROOM_STATES, "light.svetlo_garaz": { state: "off" } });
+            await idle(page);
+            await select(page, "electricity");
+            await tapRoom(page, 0);
+            await tap(page, row(page, "lamp"));
+            await expectPlace(page, icon(page), [300, 400]);
+            const marker = (await icon(page).boundingBox())!;
+            expect([marker.width, marker.height]).toEqual([38, 38]);
+            const [x, border] = [marker.x + 19, marker.y + 19];
+
+            for (const y of [border - 12, border + 5, border + 16]) await hold(page, x, y);
+            await page.mouse.click(x, border + 12);
+            await settle(page);
+            expect(await serviceCalls(page)).toEqual([]);
+            await expect(detail(page)).toHaveCount(0);
+            await expect(panelTitle(page)).toHaveText(livingRoom.name);
+
+            // The coloured half is the room's: a tap on the open one closes it
+            await page.mouse.click(x, border - 12);
+            await settle(page);
+            await expect(panelTitle(page)).toHaveText("Celý dům");
+
+            // Without the marker the dashboard room has its controls there
+            await hold(page, x, border + 12);
+            expect(await serviceCalls(page)).toEqual([["light", "turn_on", { entity_id: "light.svetlo_garaz" }]]);
+        });
+
+        test("tap and hold on a row make no service call", async ({ page }) => {
             await openRoom(page);
-            for (const target of [icon(page, "lamp"), icon(page, "gate"), row(page, "lamp"), row(page, "sockets"), row(page, "gate")]) {
+            for (const target of [row(page, "lamp"), row(page, "sockets"), row(page, "gate"), boxRow(page, "tree", "sub")]) {
                 await tap(page, target);
                 const box = (await target.boundingBox())!;
                 await hold(page, box.x + box.width / 2, box.y + box.height / 2);
@@ -1421,166 +1924,66 @@ test.describe("Scalable House Plan - electricity view", () => {
             await expect(page.locator("helman-entity-detail")).toHaveCount(0);
         });
 
-        test("Details opens Helman's detail, also for the second of two that share a switch", async ({ page }) => {
+        test("Details opens Helman's detail and keeps the selection, also for the second of two that share a switch", async ({ page }) => {
             await openRoom(page);
             const helmanDetail = page.locator("helman-entity-detail");
             for (const id of ["second", "first", "lights"]) {
+                const height = (await row(page, id).boundingBox())!.height;
                 await tap(page, row(page, id));
+                expect((await row(page, id).boundingBox())!.height).toBe(height);
                 await tap(page, panel(page).locator(".details"));
                 await expect(helmanDetail).toHaveJSProperty("entityId", `sensor.shp_${id}`);
+                await expectSelected(page, row(page, id));
                 await helmanDetail.evaluate((el) => el.dispatchEvent(new CustomEvent("closed")));
                 await settle(page);
                 await expect(helmanDetail).toHaveCount(0);
             }
         });
 
-        test("a dashboard room opened through a box shows its electricity, and Back leads to the plan", async ({ page }) => {
-            await openPlan(page);
-            await page.evaluate(() => window.history.replaceState({ plan: true }, ""));
-            // From the plan it is the usual room, with its elements
-            await page.evaluate(() => (window as any).__shp.el._openRoomDetail(2));
-            await settle(page);
-            await expect(panel(page)).toHaveCount(0);
-            await expect(detail(page).locator("scalable-house-plan-room state-icon-shp")).toHaveCount(1);
-            await goBack(page);
-
-            await tapRoom(page, 0);
-            await tap(page, row(page, "lamp"));
-            await tap(page, panel(page).locator("button.box", { hasText: /^\s*Main box/ }));
-            await expect(panel(page)).toHaveCount(1);
-            // Its light is only on the plan
-            expect(await deviceIds(panel(page).locator(".row.device"))).toEqual(["washer", garage.entities[0].entity]);
-            await expect(panel(page).locator(".buttons")).toHaveCount(0);
-            await expect(detail(page).locator("scalable-house-plan-room")).toHaveCount(0);
-
-            // The box of this room lists what it feeds, which leads to the next room
-            await tap(page, panel(page).locator(".boxes button.box"));
-            expect(await deviceIds(panel(page).locator(".boxes .row.device"))).toEqual(["lights", "washer"]);
-            // The same breaker again, selected only where it was tapped
-            await tap(page, panel(page).locator(".boxes .row[data-device-id=washer]"));
-            await expect(panel(page).locator(".selected")).toHaveCount(1);
-            await tap(page, panel(page).locator("button.box", { hasText: "Sub box" }));
-            await expect(detail(page).locator(".room-name")).toHaveText("Kids' room");
-            expect(await historyView(page)).toBe("room-detail");
-            expect(await serviceCalls(page)).toEqual([]);
-
-            await goBack(page);
-            await expect(detail(page)).toHaveCount(0);
-            await expect(layer(page)).toHaveCount(1);
-            expect(await page.evaluate(() => window.history.state?.plan)).toBe(true);
-        });
-
-        test("Show on the plan marks the rooms of a breaker and of a box, and closes again", async ({ page }) => {
-            await openPlan(page);
-            await expect(layer(page).locator(".box")).toHaveCount(1);  // Not in the dashboard room
-            const marked = () => highlight(page).locator(".room").evaluateAll((items) => items.map((item) => (item as SVGElement).dataset.roomIndex));
-
-            await tapRoom(page, 0);
-            await tap(page, row(page, "sockets"));
-            await tap(page, panel(page).locator(".show-on-plan"));
-            await expect(detail(page)).toHaveCount(0);
-            await expect.poll(() => historyView(page)).toBeUndefined();
-            expect(await marked()).toEqual(["0"]);
-            await expect(highlight(page).locator(".to-box")).toHaveCount(1);
-            await expect(highlight(page).locator(".to-room")).toHaveCount(1);
-            await expect(highlight(page).locator(".box")).toHaveCount(2);
-            await expect(highlightLabel(page)).toContainText("sockets: Main box › Sub box › ");
-            await expect(labels(page)).toHaveCount(0);
-
-            // The rooms can still be opened
-            await tapRoom(page, 0);
-            await expect(panel(page)).toHaveCount(1);
-            await tap(page, panel(page).locator("button.box", { hasText: /^\s*Main box/ }));
-            await tap(page, panel(page).locator(".boxes button.box"));
-            await tap(page, panel(page).locator(".show-on-plan"));
-            // Its own devices' rooms and, through the box below it, the living room
-            expect(await marked()).toEqual(["0", "1", "2"]);
-            await expect(highlight(page).locator(".to-box")).toHaveCount(0);
-
-            await tap(page, highlightLabel(page));
-            await expect(highlight(page)).toHaveCount(0);
-            await expect(highlightLabel(page)).toHaveCount(0);
-            await expect(layer(page)).toHaveCount(1);
-        });
-
-        test("a hold on a box marker does nothing, the rest of its dashboard room keeps its controls", async ({ page }) => {
-            await openPlan(page);
-            await push(page, { "light.svetlo_garaz": { state: "off" } });
-            await idle(page);
-            await tapRoom(page, 0);
-            await tap(page, row(page, "lights"));
-            await tap(page, panel(page).locator(".show-on-plan"));
-            const marker = (await highlight(page).locator(".box").boundingBox())!;
-            const center = [marker.x + marker.width / 2, marker.y + marker.height / 2] as const;
-            await hold(page, ...center);
-            await page.mouse.click(...center);
-            await settle(page);
-            expect(await serviceCalls(page)).toEqual([]);
-            await expect(detail(page)).toHaveCount(0);
-
-            await hold(page, marker.x - 30, marker.y);
-            expect(await serviceCalls(page)).toEqual([["light", "turn_on", { entity_id: "light.svetlo_garaz" }]]);
-        });
-
-        test("the labels of icons at every edge of the room are in the picture", async ({ page }) => {
-            const [name, entity] = ["A lamp with a long name", (id: string) => `light.shp_${id}`];
-            // The room is 400 x 300, an icon 40 x 40
-            const places: Record<string, object> = {
-                left: { left: 0, top: 100 }, top: { left: 180, top: 0 }, right: { right: 0, top: 100 },
-                bottom: { left: 180, bottom: 0 }, corner: { left: 360, top: 260 }, opposite: { right: 360, bottom: 260 },
-            };
-            const lamps = Object.keys(places).map((id) => device(id, [], { name, switchEntityId: entity(id), entityIds: [entity(id)] }));
-            await setupElectricity(page, {
-                tree: { ...TREE, devices: [breaker("lights", [], { children: lamps })] },
-                rooms: [{ ...ROOMS[0], entities: Object.entries(places).map(([id, plan]) => ({ entity: entity(id), plan })) }],
-            });
-            await push(page, { "switch.shp_lights": { state: "on" }, "sensor.shp_lights": power(64) });
-            await idle(page);
-            await select(page, "electricity");
-            await openDetail(page);
-            // The breaker is only above them, and has no rooms to count
-            await expect(row(page, "lights").locator(".note")).toHaveText("64 W");
-
-            for (const [width, height] of [[1200, 720], [1200, 420], [790, 720], [390, 800]]) {
-                for (const ratio of [0, 0.25, 1]) {
-                    await page.setViewportSize({ width: 1500, height });
-                    await setCardWidth(page, width);
-                    await page.evaluate((element_detail_scale_ratio) => {
-                        const el = (window as any).__shp.el;
-                        el.setConfig({ ...el.config, element_detail_scale_ratio });
-                    }, ratio);
-                    await settle(page);
-                    if (width < 800) await tap(page, detail(page).locator(".tab-room"));
-                    await expect(icons(page)).toHaveCount(lamps.length);
-                    const visible = (await detail(page).locator(".electricity > .picture").boundingBox())!;
-                    for (const label of await icons(page).locator(".value, .name").all()) {
-                        const box = (await label.boundingBox())!;
-                        const message = `${await label.textContent()} at ${width} x ${height}, ratio ${ratio}`;
-                        expect(box.x, message).toBeGreaterThanOrEqual(visible.x);
-                        expect(box.y, message).toBeGreaterThanOrEqual(visible.y);
-                        expect(box.x + box.width, message).toBeLessThanOrEqual(visible.x + visible.width);
-                        expect(box.y + box.height, message).toBeLessThanOrEqual(visible.y + visible.height);
-                    }
-                }
-            }
-        });
-
-        test("the selection and the marked rooms are gone after the return to the normal plan", async ({ page }) => {
+        test("rows are close together, breakers apart", async ({ page }) => {
             await openRoom(page);
-            await tap(page, row(page, "lights"));
-            await select(page, "plan");
-            await expect(detail(page).locator("scalable-house-plan-room")).toHaveCount(1);
-            await select(page, "electricity");
-            await expect(panel(page).locator(".selected")).toHaveCount(0);
+            const box = async (id: string) => (await row(page, id).boundingBox())!;
+            const [lights, lamp, first, second] = [await box("lights"), await box("lamp"), await box("first"), await box("second")];
+            expect([lights.height, lamp.height, second.y - first.y]).toEqual([34, 34, 34]);
+            expect(lamp.y).toBe(lights.y + 34);
+            const heading = (await boxRow(page, "tree", "main").boundingBox())!;
+            expect(lights.y).toBe(heading.y + heading.height + 10);
+        });
 
-            await tap(page, row(page, "lights"));
-            await tap(page, panel(page).locator(".show-on-plan"));
-            await expect(highlight(page)).toHaveCount(1);
-            await page.clock.runFor(2.1 * 60_000);
+        test("the lines to the rows have the look of their state, the way to the selected one is blue", async ({ page }) => {
+            await openRoom(page);
+            const looks = () => panel(page).locator(".tree .item:has(> .row[data-device-id=sockets]) > .under > .item").evaluateAll((items) =>
+                items.map((item) => [...item.querySelectorAll(":scope > .line")].map((line) => line.classList[2]).join(" ")));
+            // First and second use power, the gate is idle: down to a row, to the row, past it
+            expect(await looks()).toEqual(["using using using", "using using idle", "idle idle"]);
+            await tap(page, row(page, "second"));
+            expect(await looks()).toEqual(["way using way", "way way idle", "idle idle"]);
+            await tap(page, row(page, "second"));
+            await push(page, { "switch.shp_sockets": { state: "off" } });
+            await idle(page);
+            expect(await looks()).toEqual(["no_power no_power no_power", "no_power no_power no_power", "no_power no_power"]);
+            await expect(row(page, "sockets")).toHaveClass(/no_power/);
+        });
+
+        test("new power keeps the scrolling and the unfolded rows, another room starts folded and at the top", async ({ page }) => {
+            await page.setViewportSize({ width: 1280, height: 260 });
+            await openRoom(page);
+            await tap(page, panel(page).locator(".row.more"));
+            await panel(page).evaluate((el) => { el.scrollTop = 60; });
+            await push(page, { "sensor.shp_lamp": power(30) });
+            await idle(page);
+            await expect(row(page, "lamp")).toContainText("30 W");
+            await expect(row(page, "kids_lamp")).toHaveCount(1);
+            const scrollTop = () => panel(page).evaluate((el) => el.scrollTop);
+            expect(await scrollTop()).toBe(60);
+            // The header stays
+            expect((await panel(page).locator(".header").boundingBox())!.y).toBe((await panel(page).boundingBox())!.y);
+
+            await page.evaluate(() => (window as any).__shp.el._openElectricityRoom(1));
+            await page.evaluate(() => (window as any).__shp.el._openElectricityRoom(0));
             await settle(page);
-            expect(await electricityOpen(page)).toBe(false);
-            await select(page, "electricity");
-            await expect(highlight(page)).toHaveCount(0);
+            expect(await scrollTop()).toBe(0);
+            await expect(row(page, "kids_lamp")).toHaveCount(0);
         });
 
         test("nothing is drawn again while nothing changed", async ({ page }) => {
@@ -1589,7 +1992,7 @@ test.describe("Scalable House Plan - electricity view", () => {
             const renders = await page.evaluate(async () => {
                 const shp = (window as any).__shp;
                 let count = 0;
-                for (const tag of ["electricity-panel-shp", "electricity-tree-shp"]) {
+                for (const tag of ["scalable-house-plan-overview", "electricity-layer-shp", "electricity-highlight-shp", "electricity-panel-shp", "electricity-tree-shp"]) {
                     const proto = customElements.get(tag)!.prototype as any;
                     const { render } = proto;
                     proto.render = function () { count++; return render.call(this); };
@@ -1599,75 +2002,6 @@ test.describe("Scalable House Plan - electricity view", () => {
                 return count;
             });
             expect(renders).toBe(0);
-        });
-
-        test("below 800 px of the card's width the list is first, and Room shows only the selected branch", async ({ page }) => {
-            await openPlan(page);
-            await setCardWidth(page, 790);
-            await openDetail(page);
-            await expect(panel(page)).toBeVisible();
-            await expect(icons(page)).toHaveCount(0);
-
-            // Only a device with an icon can be shown in the room
-            await tap(page, row(page, "sockets"));
-            await expect(panel(page).locator(".show-in-room")).toHaveCount(0);
-            await tap(page, row(page, "lamp"));
-            await tap(page, panel(page).locator(".show-in-room"));
-            await expect(panel(page)).toBeHidden();
-            expect(await deviceIds(page.locator("electricity-room-shp .marked"))).toEqual(["lamp"]);
-            expect(await deviceIds(branch(page).locator(".row"))).toEqual([undefined, "lights", "lamp"]);
-
-            await tap(page, icon(page, "gate"));
-            expect(await deviceIds(branch(page).locator(".row"))).toEqual([undefined, "sockets", "gate"]);
-            await tap(page, branch(page).locator(".show-in-list"));
-            await expect(branch(page)).toHaveCount(0);
-            await expect(row(page, "gate")).toHaveClass(/selected/);
-            await expect(row(page, "gate")).toBeInViewport();
-
-            // Back from the normal plan the list is first again
-            const [listTab, roomTab] = [detail(page).locator(".tab-list"), detail(page).locator(".tab-room")];
-            await tap(page, roomTab);
-            await select(page, "plan");
-            await select(page, "electricity");
-            await expect(listTab).toHaveAttribute("aria-selected", "true");
-
-            // Another room opens on it too
-            await tap(page, row(page, "lamp"));
-            await tap(page, roomTab);
-            await tap(page, branch(page).locator("button.box"));
-            await expect(listTab).toHaveAttribute("aria-selected", "true");
-
-            // A device selected in a box of the room, and back to it
-            const inBox = panel(page).locator(".boxes .row[data-device-id=washer]");
-            await tap(page, panel(page).locator(".boxes button.box"));
-            await tap(page, inBox);
-            await tap(page, roomTab);
-            expect(await deviceIds(branch(page).locator(".row"))).toEqual([undefined, "washer"]);
-            await expect(branch(page).locator(".selected")).toHaveCount(1);
-            await expect(branch(page).locator(".details")).toHaveCount(1);
-            await tap(page, branch(page).locator(".show-in-list"));
-            await expect(inBox).toHaveClass(/selected/);
-            await expect(inBox).toBeInViewport();
-            await expect(panel(page).locator(".selected")).toHaveCount(1);
-            expect(await serviceCalls(page)).toEqual([]);
-        });
-
-        test("from 800 px the tree is beside the room, and a tap on the background goes back", async ({ page }) => {
-            await openPlan(page);
-            await setCardWidth(page, 800);
-            await openDetail(page);
-            await expect(detail(page).locator(".tabs")).toHaveCount(0);
-            const [picture, tree] = [(await page.locator("electricity-room-shp").boundingBox())!, (await panel(page).boundingBox())!];
-            expect(tree.width).toBe(380);
-            expect(picture.x + picture.width).toBeLessThanOrEqual(tree.x);
-
-            // The room itself doesn't take it for the background
-            await page.mouse.click(picture.x + 5, picture.y + 5);
-            await settle(page);
-            await expect(detail(page)).toHaveCount(1);
-            await page.mouse.click(picture.x + 5, picture.y - 10);
-            await settle(page);
-            await expect(detail(page)).toHaveCount(0);
         });
     });
 
@@ -1689,28 +2023,68 @@ test.describe("Scalable House Plan - electricity view", () => {
             expect(await returnTimerRuns(page)).toBe(false);
         });
 
-        test("from a room and from its entities, with the back button working afterwards", async ({ page }) => {
+        test("from the rooms in the panel, and from a dashboard room and its entities over it, with one step back", async ({ page }) => {
             await setupElectricity(page, { options: { return_after: 1 } });
-            for (const entities of [false, true]) {
+            await markPlanEntry(page);
+            // Two rooms in the panel, then the dashboard room and its entities
+            const steps = [["_openRoomDetail", 0], ["_openRoomDetail", 1], ["_openRoomDetail", 2], ["_openEntitiesView"]] as const;
+            for (const count of [1, 2, 3, 4]) {
                 await select(page, "electricity");
-                await tapRoom(page, 0);
-                if (entities) {
-                    await page.evaluate(() => (window as any).__shp.el._openEntitiesView());
+                for (const [method, index] of steps.slice(0, count)) {
+                    await page.evaluate(({ method, index }) => (window as any).__shp.el[method](index), { method, index });
                     await settle(page);
                 }
                 await page.clock.runFor(1.1 * MINUTE);
                 await settle(page);
                 await expect(detail(page)).toHaveCount(0);
+                await expect(panel(page)).toHaveCount(0);
                 await expect(layer(page)).toHaveCount(0);
                 expect(await electricityOpen(page)).toBe(false);
-                await expect.poll(() => historyView(page)).toBeUndefined();
+                await expectPlanEntry(page);
 
                 // A room opened now closes with one press
                 await openDetail(page);
                 await goBack(page);
                 await expect(detail(page)).toHaveCount(0);
-                expect(await historyView(page)).toBeUndefined();
+                await expectPlanEntry(page);
             }
+        });
+
+        test("leaves the history entries of another plan card", async ({ page }) => {
+            await setupElectricity(page, { options: { return_after: 1 } });
+            await markPlanEntry(page);
+            const pushOtherCardsEntry = () => page.evaluate(() => {
+                const { cardEntries = 0 } = window.history.state;
+                window.history.pushState({ view: "room-detail", cardEntries: cardEntries + 1 }, "");
+            });
+            // With nothing open in this card, then with a room under what the other one opened
+            await select(page, "electricity");
+            await pushOtherCardsEntry();
+            await page.clock.runFor(1.1 * MINUTE);
+            expect(await electricityOpen(page)).toBe(false);
+            expect(await historyView(page)).toBe("room-detail");
+
+            await goBack(page);
+            await expectPlanEntry(page);
+            await pushOtherCardsEntry();
+            await select(page, "electricity");
+            await tapRoom(page, 0);
+            await select(page, "plan");
+            await expect.poll(() => historyView(page)).toBe("room-detail");
+
+            // Back from the other one's room keeps the open one, and the cross stops at the other one's
+            const cardEntries = () => page.evaluate(() => window.history.state?.cardEntries);
+            await select(page, "electricity");
+            await tapRoom(page, 0);
+            await pushOtherCardsEntry();
+            await goBack(page);
+            await expect(panelTitle(page)).toHaveText(livingRoom.name);
+            await pushOtherCardsEntry();
+            await tapRoom(page, 1);
+            expect(await cardEntries()).toBe(4);
+            await tap(page, panel(page).locator(".close"));
+            await expect(panelTitle(page)).toHaveText("Celý dům");
+            await expect.poll(cardEntries).toBe(3);
         });
 
         test("never with 0", async ({ page }) => {
@@ -1744,15 +2118,15 @@ test.describe("Scalable House Plan - electricity view", () => {
             await setupElectricity(page);
             await select(page, "electricity");
             await tapRoom(page, 0);
-            await page.evaluate((entityId) => (window as any).__shp.el.shadowRoot.querySelector("scalable-house-plan-detail")
+            await page.evaluate((entityId) => (window as any).__shp.el.shadowRoot.querySelector("electricity-panel-shp")
                 .dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true })), LIGHT);
             await settle(page);
             const helmanDetail = page.locator("helman-entity-detail");
             await expect(helmanDetail).toHaveCount(1);
             expect(await returnTimerRuns(page)).toBe(false);
-            await detail(page).locator(".room-name").click();
+            await panelTitle(page).click();
             await page.clock.runFor(10 * MINUTE);
-            await expect(detail(page)).toHaveCount(1);
+            await expect(panelTitle(page)).toHaveText(livingRoom.name);
 
             await helmanDetail.evaluate((el) => el.dispatchEvent(new CustomEvent("closed")));
             await settle(page);
@@ -1762,39 +2136,78 @@ test.describe("Scalable House Plan - electricity view", () => {
             expect(await electricityOpen(page)).toBe(false);
         });
 
-        test("waits while a Home Assistant dialog covers the room", async ({ page }) => {
+        test("waits while a Home Assistant dialog covers the room, which it keeps with the selected device", async ({ page }) => {
             await setupElectricity(page);
+            await markPlanEntry(page);
             await select(page, "electricity");
             await tapRoom(page, 0);
-            // What Home Assistant does when it opens a dialog
-            await page.evaluate(() => window.history.pushState({ dialog: "ha-more-info-dialog" }, ""));
+            await tap(page, panel(page).locator(".device[data-device-id=tv]"));
+            // One dialog over another; the first one still covers the room when the second one closes
+            await openDialogEntry(page);
+            await openDialogEntry(page);
+            await page.evaluate(async () => {
+                const popped = new Promise((resolve) => window.addEventListener("popstate", resolve, { once: true }));
+                window.history.back();
+                // Home Assistant leaves the entry of a dialog that is not really open
+                window.history.back = () => {};
+                await popped;
+                delete (window.history as Partial<History>).back;
+            });
+            await settle(page);
             await page.clock.runFor(3 * MINUTE);
             expect(await electricityOpen(page)).toBe(true);
+            await expect(panelTitle(page)).toHaveText(livingRoom.name);
             await goBack(page);
-            expect(await historyView(page)).toBe("room-detail");
+            expect(await historyView(page)).toBe("electricity-room");
+            await expect(panelTitle(page)).toHaveText(livingRoom.name);
+            await expect(panel(page).locator(".selected")).toHaveCount(1);
             await page.clock.runFor(2 * MINUTE);
             expect(await electricityOpen(page)).toBe(false);
-            await expect.poll(() => historyView(page)).toBeUndefined();
+            await expectPlanEntry(page);
         });
 
-        test("waits while a Home Assistant dialog covers the room's entities, which stay open under it", async ({ page }) => {
+        test("does not wait under a dialog over the house, whose selection a closed dialog keeps", async ({ page }) => {
+            await setupElectricity(page);
+            await markPlanEntry(page);
+            await select(page, "electricity");
+            await tap(page, panel(page).locator(".row.shared"));
+            await tap(page, panel(page).locator(".device"));
+            await openDialogEntry(page);
+            await goBack(page);
+            await expect(panel(page).locator(".selected")).toHaveCount(1);
+            await openDialogEntry(page);
+            await page.clock.runFor(2.1 * MINUTE);
+            expect(await electricityOpen(page)).toBe(false);
+            expect(await page.evaluate(() => window.history.state.dialog)).toBeTruthy();
+        });
+
+        test("Back from a dashboard room's entities and detail keeps the room and the selected device", async ({ page }) => {
             await setupElectricity(page);
             const entities = page.locator("scalable-house-plan-entities");
-            await page.evaluate(() => window.history.replaceState({ plan: true }, ""));
+            await markPlanEntry(page);
             await select(page, "electricity");
             await tapRoom(page, 0);
+            await tap(page, panel(page).locator(".device[data-device-id=tv]"));
+            await page.evaluate(() => (window as any).__shp.el._openRoomDetail(2));
+            await settle(page);
             await page.evaluate(() => (window as any).__shp.el._openEntitiesView());
-            await page.evaluate(() => window.history.pushState({ dialog: "ha-more-info-dialog" }, ""));
+            await openDialogEntry(page);
             await page.clock.runFor(3 * MINUTE);
             expect(await electricityOpen(page)).toBe(true);
             await goBack(page);
             expect(await historyView(page)).toBe("room-entities");
             await expect(entities).toHaveCount(1);
-            await page.clock.runFor(2 * MINUTE);
-            expect(await electricityOpen(page)).toBe(false);
-            await expect(entities).toHaveCount(0);
-            // Back on the plan's own entry, with none of the room's left behind it
-            await expect.poll(() => page.evaluate(() => window.history.state?.plan)).toBe(true);
+
+            await goBack(page);
+            await expect(detail(page)).toHaveCount(1);
+            await goBack(page);
+            await expect(detail(page)).toHaveCount(0);
+            await expect(panelTitle(page)).toHaveText(livingRoom.name);
+            await expect(panel(page).locator(".selected")).toHaveCount(1);
+            await expect(page.locator("electricity-highlight-shp .marker")).toHaveCount(1);
+            await goBack(page);
+            await expect(panelTitle(page)).toHaveText("Celý dům");
+            await expectPlanEntry(page);
         });
     });
 });

@@ -418,10 +418,10 @@ test("phone entities view", async ({ page }) => {
 });
 
 /** The plan in the electricity view, with the made-up tree. */
-async function openElectricityView(page: Page): Promise<void> {
+async function openElectricityView(page: Page, viewport = DESKTOP): Promise<void> {
     // Helman's real bundle registers the same tag
     await page.route("**/helman_frontend/**", (route) => route.abort());
-    await openPlan(page, DESKTOP, ELECTRICITY_DEMO);
+    await openPlan(page, viewport, ELECTRICITY_DEMO);
     await page.evaluate((tree) => {
         customElements.define("helman-entity-detail", class extends HTMLElement {
             static entityIds = async () => new Set();
@@ -434,6 +434,13 @@ async function openElectricityView(page: Page): Promise<void> {
     await expectOnlyWillowLane(page, ELECTRICITY_DEMO);
 }
 
+/** Opens a room in the electricity panel, as a tap on the plan would, and selects one of its devices. */
+async function selectInRoom(page: Page, room: string, deviceId: string): Promise<void> {
+    await cardCall(page, "_openRoomDetail", roomIndex(room));
+    await card(page).locator(`electricity-panel-shp .device[data-device-id=${deviceId}]`).click();
+    await settle(page);
+}
+
 test("electricity view", async ({ page }) => {
     await openElectricityView(page);
     await shoot("electricity-view", card(page));
@@ -441,30 +448,27 @@ test("electricity view", async ({ page }) => {
 
 test("electricity view of a room", async ({ page }) => {
     await openElectricityView(page);
-    await openRoom(page, "Living room");
-    await card(page).locator("electricity-room-shp .device[data-device-id=floor_lamp]").click();
-    await settle(page);
+    await selectInRoom(page, "Living room", "tv");
     await shoot("electricity-room", card(page));
-});
-
-test("electricity view of a room with distribution boxes", async ({ page }) => {
-    await openElectricityView(page);
-    await openRoom(page, "Living room");
-    const panel = card(page).locator("electricity-panel-shp");
-    await panel.locator("button.box").first().click();
-    await panel.locator(".boxes button.box").first().click();
-    await settle(page);
-    await shoot("electricity-boxes", card(page));
 });
 
 test("what a breaker powers", async ({ page }) => {
     await openElectricityView(page);
-    await openRoom(page, "Living room");
-    const panel = card(page).locator("electricity-panel-shp");
-    await panel.locator(".device[data-device-id=breaker_air_conditioning]").click();
-    await panel.locator(".show-on-plan").click();
+    await selectInRoom(page, "Living room", "breaker_lights");
+    await shoot("electricity-breaker", card(page));
+});
+
+test("what a distribution box powers", async ({ page }) => {
+    await openElectricityView(page);
+    await card(page).locator("electricity-panel-shp .box[data-box-id=utility_backed_up]").click();
     await settle(page);
-    await shoot("electricity-on-plan", card(page));
+    await shoot("electricity-boxes", card(page));
+});
+
+test("phone electricity view", async ({ page }) => {
+    await openElectricityView(page, PHONE);
+    await selectInRoom(page, "Living room", "tv");
+    await shoot("electricity-phone", card(page));
 });
 
 async function openEditor(page: Page): Promise<Locator> {

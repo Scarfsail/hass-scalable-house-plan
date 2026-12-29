@@ -5,7 +5,8 @@ import { actionHandler, type ActionHandlerEvent } from "../utils/action-handler"
 import type { Room, EntityConfig, RoomEntityCache } from "../cards/types";
 import type { ScalableHousePlanConfig, HouseCache } from "../cards/scalable-house-plan";
 import { CreateCardElement, getRoomEntities, isEntityActive, getOverviewActiveOnlyDefault } from "../utils";
-import { renderElements, getRoomBounds } from "./element-renderer-shp";
+import { getRoomBounds } from "../utils/element-position";
+import { renderElements } from "./element-renderer-shp";
 import "./boundary-handles-shp";
 import {
     createGradientDefinition,
