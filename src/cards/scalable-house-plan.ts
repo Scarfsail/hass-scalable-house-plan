@@ -102,6 +102,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     private _electricity?: ElectricityModel;  // Computed only while the electricity view is open
     private _highlight?: PlanHighlight;  // The way to `_selection` and what it powers
     private _returnTimer?: number;  // Back to the normal plan; runs only in the electricity view
+    private _detailEntry = 0;  // The `cardEntries` of the open room detail's history entry; its entities have the next one
 
     // Set by HA on cards shown in the card-editor dialog
     @property({ type: Boolean }) public preview = false;
@@ -653,15 +654,21 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
 
     private _showNormalPlan() {
         this._flushHass();
-        const opened = this._electricityRooms.length + { overview: 0, detail: 1, entities: 2 }[this._currentView];
+        this._leaveHistoryEntries();
         this._electricityView = false;
         this._leaveRoomDetail();
-        this._leaveHistoryEntries(opened);
     }
 
-    private _leaveHistoryEntries(opened: number) {
-        // The entries can be those of another plan card, and a room opened in edit mode has none
-        const entries = Math.min(opened, window.history.state?.cardEntries ?? 0);
+    /** Goes back over the entries of what the card has open; call it before closing that. */
+    private _leaveHistoryEntries() {
+        const opened = this._electricityRooms.map(({ entry }) => entry);
+        if (this._currentView !== 'overview') opened.push(this._detailEntry);
+        if (this._currentView === 'entities') opened.push(this._detailEntry + 1);
+        opened.reverse();
+        // Only the entries on top: over them, or between them, can be those of another plan card
+        const cardEntries = window.history.state?.cardEntries ?? 0;
+        let entries = 0;
+        while (entries < cardEntries && opened[entries] === cardEntries - entries) entries++;
         // Without an entry of the card nothing is left: go(0) would reload the page
         if (!this._isEditMode() && entries > 0) {
             history.go(-entries);
@@ -689,11 +696,8 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
 
     private _closeElectricityRoom = () => {
         this._flushHass();
-        // Only the entries on top: over them, or between them, can be those of another plan card
-        const cardEntries = window.history.state?.cardEntries;
-        const opened = this._electricityRooms.filter(({ entry }, i, rooms) => entry === cardEntries - (rooms.length - 1 - i)).length;
+        this._leaveHistoryEntries();
         this._setElectricityRooms([]);
-        this._leaveHistoryEntries(opened);
     };
 
     /** Adds the room that the current history entry belongs to; without history, in edit mode, it replaces the open one. */
@@ -761,6 +765,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         this._selectedRoomIndex = roomIndex;
         this._currentView = 'detail';
         this._pushHistory('room-detail');
+        this._detailEntry = window.history.state?.cardEntries ?? 0;
         this.requestUpdate();
     }
 

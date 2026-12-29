@@ -2085,6 +2085,41 @@ test.describe("Scalable House Plan - electricity view", () => {
             await tap(page, panel(page).locator(".close"));
             await expect(panelTitle(page)).toHaveText("Celý dům");
             await expect.poll(cardEntries).toBe(3);
+
+            // A real second card keeps its room, opened over this card's or between them
+            await page.evaluate(() => {
+                const { el, last } = (window as any).__shp;
+                const other = document.createElement("scalable-house-plan") as any;
+                other.setConfig({ ...el.config, electricity_view: { position: "hidden" } });
+                other.hass = last;
+                document.body.append(other);
+                (window as any).otherCard = other;
+            });
+            const otherCardsRoom = () => page.evaluate(() => (window as any).otherCard._selectedRoomIndex);
+            const returnInTime = () => page.clock.runFor(1.1 * MINUTE);
+            for (const leave of [returnInTime, () => select(page, "plan")]) {
+                for (const isBetween of [false, true]) {
+                    await markPlanEntry(page);
+                    await select(page, "electricity");
+                    await tapRoom(page, 0);
+                    await page.evaluate(() => (window as any).otherCard._openRoomDetail(0));
+                    if (isBetween) {
+                        await page.evaluate(() => {
+                            (window as any).__shp.el._openRoomDetail(2);
+                            (window as any).__shp.el._openEntitiesView();
+                        });
+                        // The plan button is in the room, not in its entities
+                        if (leave !== returnInTime) await goBack(page);
+                    }
+                    await leave();
+                    await settle(page);
+                    expect(await electricityOpen(page)).toBe(false);
+                    await expect.poll(cardEntries).toBe(2);
+                    expect(await otherCardsRoom()).toBe(0);
+                    await goBack(page);
+                    expect(await otherCardsRoom()).toBe(null);
+                }
+            }
         });
 
         test("never with 0", async ({ page }) => {
