@@ -193,7 +193,7 @@ export class ElectricityHighlight extends LitElement {
                 `}
                 ${mutedFirst.map((line) => this._renderLine(line, getPlace(line.from), getEnd(line)))}
                 ${boxes.map((box, index) => this._renderMarker(box.isMuted ? "box muted" : "box", boxPlaces[index], html`<ha-icon icon=${BOX_ICON}></ha-icon>`))}
-                ${icon ? this._renderMarker(`selected-device ${icon.tone}`, iconPlace!, renderDeviceIcon(this.hass, icon.device)) : nothing}
+                ${icon ? this._renderMarker(`selected-device ${icon.isOn ? "on" : ""}`, iconPlace!, renderDeviceIcon(this.hass, icon.device)) : nothing}
             </div>
         `;
     }

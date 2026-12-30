@@ -29,7 +29,7 @@ export const DEFAULT_DEVICE_ICON = "mdi:power-plug";
 const WATTS: Record<string, number> = { w: 1, kw: 1000, mw: 1_000_000 };
 
 /** From this reading (W) a device is using power. */
-const USING_FROM_W = 1;
+export const USING_FROM_W = 1;
 
 const ROOM_CIRCUITS: RoomCircuit[] = ["lights", "sockets"];
 
@@ -47,6 +47,8 @@ export interface PowerTotal {
 export interface DeviceReading {
     device: ElectricityDevice;
     state: DeviceState;
+    /** On, open, or without a switch and not without a reading: the colour of its icon. A device that is off can still use power. */
+    isOn: boolean;
     /** Its power sensor in W; `null` without a readable one. */
     power: number | null;
     /** What it uses itself, beyond the devices under it; `null` for a parent without a power sensor. */
@@ -96,7 +98,7 @@ export interface ElectricityModel {
     houseMode?: ElectricityTree["houseModes"][number];
 }
 
-/** What a device's row shows: a word, or the power, which is `null` when it is not known. The tone is its colour. */
+/** What a device's row shows: a word, or the power, which is `null` when it is not known. The tone is the colour of these, of the name and of the line to the row. */
 export interface DeviceStatus {
     text: "on" | "off" | "no_power" | "unreachable" | "power";
     power: PowerTotal | null;
@@ -114,6 +116,7 @@ export type DeviceNote =
 export interface DeviceNode {
     device: ElectricityDevice;
     status: DeviceStatus;
+    isOn: boolean;
     /** What it uses in all rooms, when `status` has only the open room's part of it. */
     whole?: PowerTotal;
     notes: DeviceNote[];
@@ -182,7 +185,7 @@ export interface PlanHighlight {
     boxes: { room: number; point: Point; isMuted: boolean }[];
     lines: PathLine[];
     /** The selected device, when it serves one room. */
-    icon?: { device: ElectricityDevice; tone: DeviceStatus["tone"]; room: number; point: Point };
+    icon?: { device: ElectricityDevice; isOn: boolean; room: number; point: Point };
 }
 
 /** The card's `electricity_view` with the defaults of what is missing or left empty, and always three limits. */
@@ -344,7 +347,7 @@ export function computeHighlight(
         const point = findPlace(room, (element) => getElementEntityIds(element).includes(id)) ?? labelPoints[openRoomIndex!];
         return {
             rooms: [openRoomIndex!], mutedRooms: [], boxes: [], lines: [],
-            icon: { device: unknown.device, tone: getStatus(unknown).tone, room: openRoomIndex!, point },
+            icon: { device: unknown.device, isOn: unknown.isOn, room: openRoomIndex!, point },
         };
     }
 
@@ -371,7 +374,7 @@ export function computeHighlight(
     const openWay = sources.filter(({ devices }) => servedRooms(devices).includes(openRoomIndex!)).flatMap(({ box }) => getBoxWay(box));
     const icon = target && marked.length === 1 ? {
         device: target.device,
-        tone: getStatus(target).tone,
+        isOn: target.isOn,
         room: marked[0],
         point: findPlace(rooms[marked[0]], (element) => findElementDevices(model, element).includes(target)) ?? labelPoints[marked[0]],
     } : undefined;
@@ -609,12 +612,12 @@ function getTreeSections(
 }
 
 function createNode(model: ElectricityModel, reading: DeviceReading, options: NodeOptions = {}): DeviceNode {
-    const { device, ownPower } = reading;
+    const { device, isOn, ownPower } = reading;
     const { isShown, isCountedHere = () => true, partOf, withRooms = false } = options;
     // A meter behind a cut keeps its old reading
     const otherPower = reading.children.length > 0 && ownPower !== null && ownPower >= USING_FROM_W && hasPower(reading) ? ownPower : undefined;
     const node: DeviceNode = {
-        device, status: getStatus(reading), notes: getNotes(model, reading, withRooms), children: [],
+        device, status: getStatus(reading), isOn, notes: getNotes(model, reading, withRooms), children: [],
         count: (isShown ? reading.children.filter(isShown) : reading.children).length + (otherPower === undefined ? 0 : 1),
     };
     if (!isShown) return node;
@@ -748,7 +751,7 @@ function readDevices(devices: ElectricityDevice[], states: States): DeviceReadin
         else if (power !== null) state = "idle";
         else state = "unknown";
 
-        const reading: DeviceReading = { device, state, power, ownPower: null, livePower: 0, parent, children: [] };
+        const reading: DeviceReading = { device, state, isOn: false, power, ownPower: null, livePower: 0, parent, children: [] };
         readings.push(reading);
         parent?.children.push(reading);
 
@@ -762,6 +765,9 @@ function readDevices(devices: ElectricityDevice[], states: States): DeviceReadin
             : device.powerEntityId === null ? null : Math.max(0, (power ?? 0) - used);
         reading.ownPower = getBeyond(under.own);
         if (hasPower(reading)) reading.livePower = getBeyond(under.live) ?? 0;
+        // Without a control it has a reading, or what is under it uses power
+        reading.isOn = hasPower(reading) && state !== "unreachable"
+            && (controlId === null ? getStatus(reading).tone !== "off" : !["off", "closed"].includes(states[controlId].state));
         return { own: under.own + (reading.ownPower ?? 0), live: under.live + reading.livePower };
     };
     devices.forEach((device) => read(device, false));
