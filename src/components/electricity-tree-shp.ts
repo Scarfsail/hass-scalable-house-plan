@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing, type TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
+import { repeat } from "lit/directives/repeat.js";
 import type { HomeAssistant } from "../../types/ha";
 import { getLocalizeFunction, localizeCount, type LocalizeFunction } from "../localize";
 import { getAreaName, shortenAreaNames } from "../utils/area-helpers";
@@ -19,13 +20,15 @@ import {
     type TreeSection,
 } from "../utils/electricity";
 import type { ElectricityDevice } from "../utils/helman";
-import { BOX_ICON, electricityStyles, getStatusText, renderCount, renderDeviceIcon, renderPower, renderShareLine } from "./electricity-ui";
+import type { NameMatch } from "../utils/name-search";
+import { BOX_ICON, electricityStyles, getStatusText, renderCount, renderDeviceIcon, renderName, renderPower, renderShareLine } from "./electricity-ui";
 
 /** Looks of the lines to the rows, the strongest first: the way to the selected row, the row's tone, the row that unfolds more. */
 const LINE_LOOKS = ["way", "using", "idle", "no_power", "off", "more"] as const;
 
 /** A row under another one, which draws its lines. */
 interface LinkedRow {
+    key: string;
     look: (typeof LINE_LOOKS)[number];
     render: (lines: TemplateResult) => TemplateResult;
 }
@@ -244,6 +247,8 @@ export class ElectricityTreeElement extends LitElement {
     @property({ attribute: false }) public list!: ElectricityList;
     @property({ attribute: false }) public selection?: ElectricitySelection;
     @property({ attribute: false }) public onSelect!: (selection: ElectricitySelection | undefined) => void;
+    /** For the rows of a search: finds the parts of a name to highlight. */
+    @property({ attribute: false }) public match?: NameMatch;
 
     // State properties
     @state() private _unfolded: ReadonlySet<string> = new Set();
@@ -255,12 +260,19 @@ export class ElectricityTreeElement extends LitElement {
         this._wayIds = type === "device" && list === this.list ? getWayIds(this.electricity, id!) : new Set();
     }
 
+    update(changedProperties: Map<string, unknown>) {
+        // A row that moves in its list loses the focus, and then the panel doesn't get the keys
+        const focused = this.shadowRoot!.activeElement as HTMLElement | null;
+        super.update(changedProperties);
+        focused?.focus({ preventScroll: true });
+    }
+
     updated(changedProperties: Map<string, unknown>) {
         // A box that folds above the tapped row moves it
         if (changedProperties.has("selection")) {
             const row = this.renderRoot.querySelector(".selected");
             // First what the tap has opened under it, which can be higher than the panel
-            if (this.list === "boxes") row?.closest(".item, .section")!.scrollIntoView({ block: "nearest" });
+            if (this.list === "boxes" || this.match) row?.closest(".item, .section")!.scrollIntoView({ block: "nearest" });
             row?.scrollIntoView({ block: "nearest" });
         }
     }
@@ -271,7 +283,7 @@ export class ElectricityTreeElement extends LitElement {
             <div class="section ${typeof section.heading === "object" ? "frame" : ""}">
                 ${typeof section.heading === "object" ? this._renderBox(section.heading, section)
                     : html`<div class="row heading"><span class="name">${this._localize(`electricity.${section.heading}`)}</span></div>`}
-                ${section.nodes.map((node) => this._renderNode(node))}
+                ${repeat(section.nodes, ({ device }) => device.id, (node) => this._renderNode(node))}
             </div>
         `);
     }
@@ -288,7 +300,7 @@ export class ElectricityTreeElement extends LitElement {
                 <button class="select" aria-pressed=${isSelected} @click=${() => this._select("box", box.id, isSelected)}>
                     <span class="icon"><ha-icon icon=${BOX_ICON} title=${this._localize("electricity.box")}></ha-icon>${renderCount(count)}</span>
                     <span class="text">
-                        <span class="name">${box.displayName}</span>
+                        <span class="name">${renderName(box.displayName, this.match)}</span>
                         ${note ? html`<span class="note">${note}</span>` : nothing}
                     </span>
                 </button>
@@ -317,14 +329,14 @@ export class ElectricityTreeElement extends LitElement {
                     </button>
                     <button class="select" aria-pressed=${isSelected} @click=${() => this._select("device", device.id, isSelected)}>
                         <span class="text">
-                            <span class="name">${device.name}</span>
+                            <span class="name">${renderName(device.name, this.match)}</span>
                             ${notes.length > 0 ? html`<span class="note">${notes.map((note) => this._getNoteText(note)).join(" · ")}</span>` : nothing}
                         </span>
                     </button>
                     ${renderPower(getStatusText(status, this._localize), whole, this._localize)}
                     ${renderShareLine(status.power, whole ?? null, this.electricity.house, this.limits)}
                 </div>
-                ${under.length > 0 ? html`<div class="under">${under.map(({ look, render }, index) => render(html`
+                ${under.length > 0 ? html`<div class="under">${repeat(under, ({ key }) => key, ({ look, render }, index) => render(html`
                     <span class="line down ${getStrongestLook(under.slice(index))}"></span>
                     <span class="line branch ${look}"></span>
                     ${index < under.length - 1 ? html`<span class="line past ${getStrongestLook(under.slice(index + 1))}"></span>` : nothing}
@@ -335,13 +347,14 @@ export class ElectricityTreeElement extends LitElement {
 
     private _getRowsUnder({ device, children, otherThings, elsewhere }: DeviceNode): LinkedRow[] {
         const toRow = (node: DeviceNode): LinkedRow => ({
+            key: node.device.id,
             look: this._wayIds.has(node.device.id) ? "way" : node.status.tone,
             render: (lines) => this._renderNode(node, lines),
         });
         const rows = children.map(toRow);
-        if (otherThings) rows.push({ look: otherThings.isCountedHere ? "using" : "more", render: (lines) => this._renderOtherThings(otherThings, lines) });
+        if (otherThings) rows.push({ key: "other_things", look: otherThings.isCountedHere ? "using" : "more", render: (lines) => this._renderOtherThings(otherThings, lines) });
         if (elsewhere) {
-            rows.push({ look: "more", render: (lines) => this._renderMore(device.id, elsewhere, lines) });
+            rows.push({ key: "more", look: "more", render: (lines) => this._renderMore(device.id, elsewhere, lines) });
             if (this._unfolded.has(device.id)) rows.push(...elsewhere.nodes.map(toRow));
         }
         return rows;
@@ -404,10 +417,10 @@ export class ElectricityTreeElement extends LitElement {
         return this.selection?.list === this.list && this.selection.type === type && this.selection.id === id;
     }
 
-    /** A second tap unselects the row; in the boxes, where the selection opens what is under it, it goes one level up. */
+    /** A second tap unselects the row; in the boxes, where the selection opens what is under it, it goes one level up, but not in the rows of a search. */
     private _select(type: ElectricitySelection["type"], id: string, isSelected: boolean) {
         const selection = { type, id, list: this.list };
-        this.onSelect(!isSelected ? selection : this.list === "boxes" ? getSelectionAbove(this.electricity, selection) : undefined);
+        this.onSelect(!isSelected ? selection : this.list === "boxes" && !this.match ? getSelectionAbove(this.electricity, selection) : undefined);
     }
 
     private _toggle(deviceId: string, nodes: DeviceNode[]) {

@@ -14,7 +14,7 @@ One button with two halves, a plan and a bolt, switches between the normal plan 
 
 From a room's detail the switch leads to the plan with that room in the panel. From the electricity view it always returns to the normal plan, whatever is open, also from the detail of a [dashboard room](../dashboards.md) over the view.
 
-The view returns to the normal plan by itself, 2 minutes after the last touch by default, so a wall tablet doesn't stay in it. What is open in the panel closes with it. The time doesn't run while Helman's device detail is open, and with a room or the [shared power](#shared-between-rooms) open the view also waits until a Home Assistant dialog over it is closed.
+The view returns to the normal plan by itself, 2 minutes after the last touch or typed letter by default, so a wall tablet doesn't stay in it. What is open in the panel closes with it. The time doesn't run while Helman's device detail is open, and with a room or the [shared power](#shared-between-rooms) open the view also waits until a Home Assistant dialog over it is closed.
 
 The electricity view adds `view=electricity` to the page's address, and the normal plan removes it. So a refresh keeps the open view, and a link such as `/my-dashboard/plan?view=electricity` opens the electricity view when the page loads. The panel then starts with the house. Switching adds no step for the browser's Back.
 
@@ -131,13 +131,33 @@ A box counts what **its own breakers and devices** use, not the boxes it feeds, 
 
 **"Not reachable. It may be switched off"** means that Home Assistant reaches none of the box's breakers and nothing in it uses power. The box may have been switched off by hand, or the network may be down: from Home Assistant both look the same.
 
+### Search
+
+![The matches in the living room and in the rest of the house](../assets/images/electricity-search.png){ .shot }
+
+*"light" with the living room open: its own ceiling light first, then the hallway light in the rest of the house.*
+
+The magnifier after the title finds a box, a breaker, a device or a room by its name, so you don't need to know its room or its breaker. It is in the house, in an open room and in the shared power. While you search, the title and the watts are one small line above the field, and the house mode and the cross of the room are hidden. The cross in the field or Esc closes the search and brings the normal list back.
+
+A name matches when it contains **every word** you type, in any order, whatever the case and accents: "obyv svet" finds "Světlo obývák". Only when nothing matches so, names with a small typo are found: one letter in a word of 4 to 7 letters, two in a longer one. Only names are searched, not the notes under them, the rooms of a device or entity IDs, and "Other things" is never found.
+
+The result has up to three parts:
+
+- **The open room** or the shared power, with its part of the watts, also with devices that Helman doesn't know. In the house this part is missing.
+- **Rooms** with a matching name, also those that use nothing now. A tap opens the room in the panel, also one with `show_as_dashboard`.
+- **The rest of the house**, in the house called Distribution boxes: whole boxes with the devices of all rooms. What is found in the open room isn't found here again.
+
+Every match is under its box and breaker, and the matching letters are marked. The rows under a breaker that don't match are left out, but the number on its icon still counts them. **Tap a row** to select it, show its [way on the plan](#the-way-on-the-plan) and list more: the rows directly in a box, or everything under a breaker or a plug. A second tap unselects it and leaves only the matches, also in the boxes.
+
+When you change the text, the selected row stays selected only if it still matches by its own name. When you close the search, it stays if the normal list has it, and in the house its box is open at it. Opening another room or returning to the house ends the search.
+
 ## The way on the plan
 
 ![What the breaker for lights powers](../assets/images/electricity-breaker.png){ .shot }
 
 *The breaker for lights is selected in the living room. It serves three more rooms, which are muted.*
 
-A tap on a device, a breaker or a box in the panel **selects** it and shows its way on the plan at once. A second tap unselects it, only in the lists of [distribution boxes](#distribution-boxes) it goes one level up. A tap on the round icon of a device or a breaker selects it and opens its detail in Helman, or Home Assistant's more-info for a device that Helman doesn't know. A box has no detail. None of these taps switches anything. Folding the list with the selected row unselects it.
+A tap on a device, a breaker or a box in the panel **selects** it and shows its way on the plan at once. A second tap unselects it, only in the lists of [distribution boxes](#distribution-boxes) it goes one level up, except in the result of a [search](#search). A tap on the round icon of a device or a breaker selects it and opens its detail in Helman, or Home Assistant's more-info for a device that Helman doesn't know. A box has no detail. None of these taps switches anything. Folding the list with the selected row unselects it.
 
 The selection **stays when you open another room** or the shared power, return to the house or go Back, as long as the panel lists the selected device or box there, so you can compare one breaker between its rooms. Otherwise it is cleared. The lists of boxes open for the selected device. The folded devices of other rooms don't count as listed.
 
@@ -171,5 +191,5 @@ electricity_view:
 | `offset_x` | `"2%"` | Distance from the side. As in [element positions](positioning.md#where-an-element-sits), a number is picture pixels, so it scales with the plan, and a string with `%` is a share of the plan's width. A negative or other value is ignored. Use the offsets to keep the switch clear of something on your plan. |
 | `offset_y` | `"3%"` | Distance from the top or bottom, in the same way: picture pixels, or `%` of the plan's height. |
 | `show_power` | `true` | The house's watts in the switch on the plan. The header of a room keeps the room's watts. |
-| `return_after` | `2` | Minutes after the last touch before the normal plan returns. `0` never returns. It is off while you edit the dashboard. |
+| `return_after` | `2` | Minutes after the last touch or typed letter before the normal plan returns. `0` never returns. It is off while you edit the dashboard. |
 | `limits` | `[50, 300, 1000]` | The watts from which a room is yellow, orange and red. |

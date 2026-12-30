@@ -474,6 +474,15 @@ test("a breaker opened in its distribution box", async ({ page }) => {
     await shoot("electricity-open-breaker", card(page));
 });
 
+test("a search in the electricity panel", async ({ page }) => {
+    await openElectricityView(page);
+    await cardCall(page, "_openRoomDetail", roomIndex("Living room"));
+    await card(page).locator("electricity-panel-shp .search-open").click();
+    await card(page).locator("electricity-panel-shp input").fill("light");
+    await settle(page);
+    await shoot("electricity-search", card(page));
+});
+
 test("phone electricity view", async ({ page }) => {
     await openElectricityView(page, PHONE);
     await selectInRoom(page, "Living room", "tv");

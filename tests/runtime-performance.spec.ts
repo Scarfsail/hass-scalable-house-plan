@@ -2816,6 +2816,387 @@ test.describe("Scalable House Plan - electricity view", () => {
             });
             expect(renders).toBe(0);
         });
+
+        test.describe("the search", () => {
+            const field = (page: Page) => panel(page).locator(".search-field input");
+            const openButton = (page: Page) => panel(page).locator(".search-open");
+            const found = (page: Page) => panel(page).locator(".found");
+            const foundRow = (page: Page, list: "tree" | "boxes", id: string) => found(page).locator(`.${list} .row[data-device-id=${id}]`);
+            /** The found devices of the open place and of the rest of the house. */
+            const foundIds = async (page: Page) => [await deviceIds(found(page).locator(".tree .row.device")), await deviceIds(found(page).locator(".boxes .row.device"))];
+            const isFocused = (target: Locator) => target.evaluate((el) => (el.getRootNode() as ShadowRoot).activeElement === el);
+
+            async function search(page: Page, text: string): Promise<void> {
+                if (await field(page).count() === 0) await tap(page, openButton(page));
+                await field(page).fill(text);
+                await settle(page);
+            }
+
+            async function closeSearch(page: Page): Promise<void> {
+                await tap(page, panel(page).locator(".search-close"));
+                await expect(field(page)).toHaveCount(0);
+            }
+
+            test("the header has only the field under a small title, and comes back as it was", async ({ page }) => {
+                const houseModes = [{ id: "normal", option: "0", name: "Normal" }, { id: "night", option: "1", name: "Everybody is away for a long summer holiday" }];
+                await setupElectricity(page, { tree: { ...ROOM_TREE, houseModeEntityId: "select.shp_mode", houseModes }, rooms: PLACED_ROOMS });
+                await push(page, { ...ROOM_STATES, "select.shp_mode": { state: "1" } });
+                await idle(page);
+                await select(page, "electricity");
+                const header = panel(page).locator(".header");
+                const boxOf = async (target: Locator) => (await target.boundingBox())!;
+                for (const width of [1280, 390] as const) {
+                    await resize(page, width);
+                    for (const [place, name, watts] of [[undefined, "Celý dům", "1.6 kW"], [0, livingRoom.name, "57 W z 1.6 kW"], ["shared", "Společné pro více místností", "5 W z 1.6 kW"]] as const) {
+                        if (place !== undefined) {
+                            await page.evaluate((place) => (window as any).__shp.el._openElectricityRoom(place), place);
+                            await settle(page);
+                        }
+                        // Home Assistant's menu gives its button another id each time
+                        const getHeader = async () => (await header.innerHTML()).replace(/ id="[^"]*"/, "");
+                        const before = await getHeader();
+                        const [title, button] = [await boxOf(panelTitle(page)), await boxOf(openButton(page))];
+                        expect((await boxOf(header)).height).toBe(60);
+                        expect(button.x - title.x - title.width).toBe(8);
+                        await expect(header.locator(".house-mode")).toHaveCount(place === undefined ? 1 : 0);
+                        await expect(header.locator(".close, .share-line")).toHaveCount(place === undefined ? 0 : 2);
+
+                        await tap(page, openButton(page));
+                        expect((await boxOf(header)).height).toBe(72);
+                        await expect(panelTitle(page)).toHaveText(name);
+                        expect((await header.locator(".power").innerText()).replace(/\s+/g, " ")).toBe(watts);
+                        expect(await header.locator(".room-name, .power > *").evaluateAll((parts) => parts.map((part) => getComputedStyle(part).fontSize)))
+                            .toEqual(place === undefined ? ["13px", "13px"] : ["13px", "13px", "13px"]);
+                        const [summary, line, input] = [await boxOf(header.locator(".summary")), await boxOf(header.locator(".power")), await boxOf(header.locator(".search-field"))];
+                        expect(summary.height).toBe(18);
+                        expect(line.x + line.width).toBeLessThanOrEqual(input.x + input.width);
+                        expect(input.y).toBeGreaterThanOrEqual(summary.y + summary.height);
+                        await expect(header.locator("button")).toHaveCount(1);
+                        await expect(header.locator(".house-mode, .share-line")).toHaveCount(0);
+                        await expect(field(page)).toHaveCSS("font-size", "16px");
+                        await expect(field(page)).toHaveAttribute("aria-label", "Hledat v domě");
+
+                        await closeSearch(page);
+                        expect(await getHeader()).toBe(before);
+                        expect((await boxOf(header)).height).toBe(60);
+                    }
+                    await tap(page, panel(page).locator(".close"));
+                }
+                expect(await serviceCalls(page)).toEqual([]);
+            });
+
+            test("the field has the focus within the tap, for the keyboard of iOS, and the letters that are shortcuts are only typed", async ({ page }) => {
+                await openPlan(page);
+                const isFocusedAtOnce = await openButton(page).evaluate((button: HTMLElement) => {
+                    const root = button.getRootNode() as ShadowRoot;
+                    button.click();
+                    return root.activeElement?.localName === "input";
+                });
+                expect(isFocusedAtOnce).toBe(true);
+                /** The page, and Home Assistant's dialogs. */
+                const getPage = () => page.evaluate(() => [window.location.href, window.history.length,
+                    ...[...document.querySelector("home-assistant")!.shadowRoot!.children].map(({ localName }) => localName)]);
+                const before = await getPage();
+                for (const letter of "ecdam") await page.keyboard.press(letter);
+                await page.clock.runFor(1_000);
+                await expect(field(page)).toHaveValue("ecdam");
+                expect(await getPage()).toEqual(before);
+                await expect(panel(page).locator(".no-match")).toHaveText("Nic neodpovídá „ecdam“");
+            });
+
+            test("the open room's matches are first, then the rooms and the rest of the house, with the found parts marked", async ({ page }) => {
+                await openRoom(page);
+                await search(page, "LÁMP");
+                await expect(found(page).locator(".label")).toHaveText([livingRoom.name, "Zbytek domu"]);
+                expect(await foundIds(page)).toEqual([["lights", "lamp"], ["lights", "kids_lamp"]]);
+                await expect(found(page).locator("mark")).toHaveText(["lamp", "lamp"]);
+                await expect(foundRow(page, "boxes", "kids_lamp").locator(".name")).toHaveText("kids_lamp");
+                // The part of the room, and the whole
+                await expect(foundRow(page, "tree", "lights")).toContainText("27 W");
+                await expect(foundRow(page, "boxes", "lights")).toContainText("40 W");
+                await expect(row(page, "sockets")).toBeHidden();
+
+                await search(page, "kids");
+                await expect(found(page).locator(".label")).toHaveText(["Místnosti", "Zbytek domu"]);
+                await expect(found(page).locator(".row.room")).toHaveText(/Kids' room\s*8 W/);
+                await expect(found(page).locator(".row.room mark")).toHaveText("Kids");
+                await expect(found(page).locator(".row.room")).toHaveClass(/using on/);
+                await search(page, "sub");
+                await expect(found(page).locator(".row.box mark")).toHaveText("Sub");
+                await search(page, "xyz");
+                await expect(found(page)).toHaveCount(0);
+
+                await tap(page, panel(page).locator(".search-close"));
+                await tap(page, panel(page).locator(".close"));
+                await search(page, "garaz");
+                await expect(found(page).locator(".label")).toHaveText(["Místnosti"]);
+                // It uses nothing now
+                await expect(found(page).locator(".row.room")).toHaveText(/Garáž\s*0 W/);
+                await expect(found(page).locator(".row.room")).not.toHaveClass(/using|on\b/);
+                await search(page, "washer");
+                await expect(found(page).locator(".label")).toHaveText(["Rozvaděče"]);
+                await search(page, " ");
+                await expect(found(page)).toHaveCount(0);
+                await expect(boxRow(page, "boxes", "main")).toBeVisible();
+            });
+
+            test("a tap on a result selects it and lists what is under it, a second one leaves the matches", async ({ page }) => {
+                await openRoom(page);
+                await search(page, "lamp");
+                const matches = [["lights", "lamp"], ["lights", "kids_lamp"]];
+                const selectedFound = found(page).locator(".selected");
+
+                await tap(page, foundRow(page, "tree", "lights"));
+                await expect(foundRow(page, "tree", "lights")).toHaveClass(/selected/);
+                await expect(selectedFound).toHaveCount(1);
+                await expect(lines(page)).toHaveCount(2);
+                expect(await foundIds(page)).toEqual(matches);
+                await expect(found(page).locator(".tree .other-things, .tree .row.more")).toHaveCount(2);
+                await expect(found(page).locator(".boxes .other-things")).toHaveCount(0);
+                await tap(page, foundRow(page, "tree", "lights"));
+                await expect(found(page).locator(".other-things, .row.more, .selected")).toHaveCount(0);
+                await expect(way(page).locator(".line, .marker")).toHaveCount(0);
+
+                // In the boxes too, where it goes one level up without a search
+                await tap(page, foundRow(page, "boxes", "lights"));
+                expect(await foundIds(page)).toEqual([["lights", "lamp"], ["lights", "lamp", "kids_lamp"]]);
+                await tap(page, foundRow(page, "boxes", "lamp"));
+                await expect(foundRow(page, "boxes", "lamp")).toHaveClass(/selected/);
+                expect(await foundIds(page)).toEqual([["lights", "lamp"], ["lights", "lamp", "kids_lamp"]]);
+                await tap(page, foundRow(page, "boxes", "kids_lamp"));
+                expect(await foundIds(page)).toEqual(matches);
+                await tap(page, foundRow(page, "boxes", "kids_lamp"));
+                await expect(selectedFound).toHaveCount(0);
+                expect(await foundIds(page)).toEqual(matches);
+
+                await tap(page, found(page).locator(".boxes .row.box"));
+                expect(await foundIds(page)).toEqual([["lights", "lamp"], ["lights", "kids_lamp", "washer"]]);
+
+                // The detail opens over the search
+                await tap(page, foundRow(page, "tree", "lamp").locator(".detail"));
+                const helmanDetail = page.locator("helman-entity-detail");
+                await expect(helmanDetail).toHaveCount(1);
+                await helmanDetail.evaluate((el) => el.dispatchEvent(new CustomEvent("closed")));
+                await settle(page);
+                await expect(field(page)).toHaveValue("lamp");
+                await expect(foundRow(page, "tree", "lamp")).toHaveClass(/selected/);
+                expect(await serviceCalls(page)).toEqual([]);
+            });
+
+            test("a changed text keeps only a selected match, a new reading keeps an unfolded breaker", async ({ page }) => {
+                await openRoom(page);
+                await search(page, "lamp");
+                await tap(page, foundRow(page, "tree", "lamp"));
+                await search(page, "lapm");
+                await expect(foundRow(page, "tree", "lamp")).toHaveClass(/selected/);
+                await search(page, "lights");
+                await expect(selected(page)).toHaveCount(0);
+                await expect(lines(page)).toHaveCount(0);
+
+                await tap(page, foundRow(page, "tree", "lights"));
+                await push(page, { "sensor.shp_lamp": power(31) });
+                await idle(page);
+                await expect(foundRow(page, "tree", "lamp")).toContainText("31 W");
+                await expect(foundRow(page, "tree", "lights")).toHaveClass(/selected/);
+                await expect(field(page)).toHaveValue("lights");
+            });
+
+            test("closing it in the house opens the box at the selected device, in a room it clears one that isn't there", async ({ page }) => {
+                await page.setViewportSize({ width: 1280, height: 400 });
+                await openPlan(page);
+                const inBoxes = (id: string) => panel(page).locator(`.boxes .row[data-device-id=${id}]`);
+                for (const close of [() => closeSearch(page), () => search(page, "")]) {
+                    await search(page, "washer");
+                    // The second time it is still selected
+                    if (await selected(page).count() === 0) await tap(page, foundRow(page, "boxes", "washer"));
+                    await expect(foundRow(page, "boxes", "washer")).toHaveClass(/selected/);
+                    await close();
+                    await expectSelected(page, inBoxes("washer"));
+                    await expect(inBoxes("washer")).toBeInViewport({ ratio: 1 });
+                    expect(await deviceIds(panel(page).locator(".boxes .row.device"))).toEqual(["lights", "washer"]);
+                    await expect(way(page).locator(".marker").first()).toBeVisible();
+                }
+                await closeSearch(page);
+
+                await tapRoom(page, 0);
+                for (const [id, count] of [["lamp", 1], ["kids_lamp", 0]] as const) {
+                    await search(page, id);
+                    await tap(page, foundRow(page, id === "lamp" ? "tree" : "boxes", id));
+                    await expect(foundRow(page, id === "lamp" ? "tree" : "boxes", id)).toHaveClass(/selected/);
+                    await closeSearch(page);
+                    await expect(selected(page)).toHaveCount(count);
+                    await expect(lines(page)).toHaveCount(count);
+                }
+            });
+
+            test("another place in the panel ends it, a dashboard room's detail over the view doesn't", async ({ page }) => {
+                await openPlan(page);
+                const expectEnded = async (name: string) => {
+                    await expect(panelTitle(page)).toHaveText(name);
+                    await expect(field(page)).toHaveCount(0);
+                    await expect(found(page)).toHaveCount(0);
+                };
+                // Also a dashboard room from the list
+                await search(page, "garaz");
+                await tap(page, found(page).locator(".row.room"));
+                await expectEnded(garage.name);
+                await expect(detail(page)).toHaveCount(0);
+                await search(page, "lamp");
+                await goBack(page);
+                await expectEnded("Celý dům");
+                await search(page, "lamp");
+                await tapRoom(page, 0);
+                await expectEnded(livingRoom.name);
+
+                await search(page, "lamp");
+                await page.evaluate(() => (window as any).__shp.el._openRoomDetail(2));
+                await settle(page);
+                await expect(detail(page)).toHaveCount(1);
+                await goBack(page);
+                await expect(detail(page)).toHaveCount(0);
+                await expect(field(page)).toHaveValue("lamp");
+                expect(await foundIds(page)).toEqual([["lights", "lamp"], ["lights", "kids_lamp"]]);
+            });
+
+            test("the entities of a dashboard room end it, with the selected device only where the open room lists it", async ({ page }) => {
+                await openRoom(page);
+                for (const [list, id, count] of [["tree", "lamp", 1], ["boxes", "kids_lamp", 0]] as const) {
+                    await search(page, id);
+                    await tap(page, foundRow(page, list, id));
+                    await page.evaluate(() => (window as any).__shp.el._openRoomDetail(2));
+                    await settle(page);
+                    await page.evaluate(() => (window as any).__shp.el._openEntitiesView());
+                    await settle(page);
+                    await goBack(page);
+                    await goBack(page);
+                    await expect(panelTitle(page)).toHaveText(livingRoom.name);
+                    await expect(field(page)).toHaveCount(0);
+                    await expect(selected(page)).toHaveCount(count);
+                    await expect(way(page).locator(".marker.selected-device")).toHaveCount(count);
+                }
+            });
+
+            test("Esc closes it from the field and from a result, and returns the focus to the button", async ({ page }) => {
+                await openRoom(page);
+                await page.evaluate(() => {
+                    (window as any).escapes = 0;
+                    window.addEventListener("keydown", ({ key }) => { if (key === "Escape") (window as any).escapes++; });
+                });
+                const escapes = () => page.evaluate(() => (window as any).escapes);
+                const tapInRest = async (...ids: string[]) => {
+                    for (const id of ids) await tap(page, foundRow(page, "boxes", id));
+                };
+                for (const focus of [
+                    async () => {},
+                    () => tap(page, foundRow(page, "tree", "lamp")),
+                    // The row above the tapped one goes away
+                    () => tapInRest("lights", "kids_lamp"),
+                    // The tapped row moves under another one
+                    async () => {
+                        await tapInRest("lights", "lamp");
+                        await push(page, { "sensor.shp_lamp": power(5) });
+                        await idle(page);
+                        expect((await foundIds(page))[1]).toEqual(["lights", "kids_lamp", "lamp"]);
+                    },
+                ]) {
+                    await search(page, "lamp");
+                    await focus();
+                    await page.keyboard.press("Escape");
+                    await settle(page);
+                    await expect(field(page)).toHaveCount(0);
+                    await expect(found(page)).toHaveCount(0);
+                    expect(await isFocused(openButton(page))).toBe(true);
+                    expect(await escapes()).toBe(0);
+                }
+                // Not the panel's without a search
+                await page.keyboard.press("Escape");
+                expect(await escapes()).toBe(1);
+            });
+
+            test("the normal list keeps its unfolded rows, and without a word also the selected one among them", async ({ page }) => {
+                await openRoom(page);
+                await tap(page, panel(page).locator(".row.more"));
+                await tap(page, row(page, "kids_lamp"));
+                await search(page, " ");
+                await expectSelected(page, row(page, "kids_lamp"));
+                await closeSearch(page);
+                await expectSelected(page, row(page, "kids_lamp"));
+
+                await search(page, "gate");
+                await expect(row(page, "kids_lamp")).toBeHidden();
+                await closeSearch(page);
+                await expect(row(page, "kids_lamp")).toBeVisible();
+                await expect(selected(page)).toHaveCount(0);
+            });
+
+            test("a changed text lists from the top", async ({ page }) => {
+                await page.setViewportSize({ width: 1280, height: 260 });
+                await openRoom(page);
+                await panel(page).evaluate((el) => { el.scrollTop = 60; });
+                const scrollTop = () => panel(page).evaluate((el) => el.scrollTop);
+                const place = async () => (await row(page, "sockets").boundingBox())!.y;
+                const before = await place();
+                await tap(page, openButton(page));
+                expect(await place()).toBe(before);
+                // Playwright scrolls to what it clicks
+                await page.keyboard.press("Escape");
+                await settle(page);
+                expect(await place()).toBe(before);
+                // Without a word the panel leaves the list where it is. Only by events, as Chrome scrolls a little to typed text.
+                await tap(page, openButton(page));
+                await panel(page).evaluate((el) => { el.scrollTop = 72; });
+                expect(await place()).toBe(before);
+                for (const text of [" ", "", " "]) {
+                    await field(page).evaluate((input: HTMLInputElement, text) => {
+                        input.value = text;
+                        input.dispatchEvent(new InputEvent("input"));
+                    }, text);
+                    await settle(page);
+                    expect(await place()).toBe(before);
+                }
+                await page.keyboard.press("Escape");
+                await settle(page);
+                expect(await place()).toBe(before);
+                await search(page, "lamp");
+                expect(await scrollTop()).toBe(0);
+
+                // What a tap opens is shown too, also in the open room's part
+                await page.setViewportSize({ width: 1280, height: 320 });
+                await search(page, "lights");
+                await tap(page, foundRow(page, "tree", "lights"));
+                await expect(foundRow(page, "tree", "lights")).toBeInViewport({ ratio: 1 });
+                await expect(found(page).locator(".tree .row.more")).toBeInViewport({ ratio: 1 });
+            });
+
+            test("a selection from the normal list is shown below the higher title", async ({ page }) => {
+                await page.setViewportSize({ width: 1280, height: 400 });
+                // With its rows the box is higher than the panel, so the result scrolls to its start
+                const fans = Array.from({ length: 12 }, (_, index) => device(`fan_${index}`, [AREA_C], main));
+                await setupElectricity(page, { tree: { ...ROOM_TREE, devices: [...ROOM_TREE.devices, ...fans] }, rooms: PLACED_ROOMS });
+                await select(page, "electricity");
+                await tap(page, boxRow(page, "boxes", "main"));
+                await search(page, "main");
+                const target = found(page).locator(".boxes .row.box");
+                await expect(target).toHaveClass(/selected/);
+                expect(await panel(page).evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+                const [header, box] = [(await panel(page).locator(".header").boundingBox())!, (await target.boundingBox())!];
+                expect(box.y).toBeGreaterThanOrEqual(header.y + header.height);
+                await expect(target).toBeInViewport({ ratio: 1 });
+            });
+
+            test("typing postpones the return to the normal plan", async ({ page }) => {
+                const MINUTE = 60_000;
+                await openPlan(page);
+                await tap(page, openButton(page));
+                await page.clock.runFor(1.5 * MINUTE);
+                await page.keyboard.press("l");
+                await page.clock.runFor(1.5 * MINUTE);
+                expect(await electricityOpen(page)).toBe(true);
+                await expect(field(page)).toHaveValue("l");
+                await page.clock.runFor(0.6 * MINUTE);
+                expect(await electricityOpen(page)).toBe(false);
+            });
+        });
     });
 
     test.describe("return to the normal plan", () => {

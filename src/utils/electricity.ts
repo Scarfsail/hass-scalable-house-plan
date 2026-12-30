@@ -1,8 +1,10 @@
 import type { HomeAssistant } from "../../types/ha";
 import type { ElectricityViewConfig, ElementDefaultConfig, EntityConfig, Room } from "../cards/types";
+import { getRoomName } from "./area-helpers";
 import { getIconCenter, type Point } from "./element-position";
 import { entityDisplayName } from "./entity-name";
 import type { ElectricityBox, ElectricityDevice, ElectricityTree, RoomCircuit } from "./helman";
+import { matchName, wordsOf, type NameMatch } from "./name-search";
 import { calculatePolygonLabelPoint } from "./room-color-helpers";
 import { getElementEntityIds, getInfoBoxClimateIds, getPlacedEntityIds } from "./room-entity-helpers";
 import { shortenNumberAndAddPrefixUnits } from "./shortenNumberAndAddPrefixUnits";
@@ -162,6 +164,26 @@ export interface ElectricitySelection {
     type: "device" | "box";
     id: string;
     list: ElectricityList;
+}
+
+/** What a search has found by its name, whatever is selected. */
+export interface ElectricityMatches {
+    /** Ids of the devices found in the open place. */
+    placeDevices: ReadonlySet<string>;
+    /** Ids of the other devices, found in the rest of the house. */
+    restDevices: ReadonlySet<string>;
+    /** Ids of the boxes, always found in the rest. */
+    boxes: ReadonlySet<string>;
+    /** Indexes of the rooms without the open one, the largest consumer first. */
+    rooms: number[];
+    /** Finds the parts of a name to highlight. */
+    match: NameMatch;
+}
+
+/** The rows of a search: the open place's part of them, and the rest of the house. */
+export interface FoundSections {
+    place: TreeSection[];
+    rest: TreeSection[];
 }
 
 /** A line from a box to another one, to a room or to the selected device, in the picture's pixels. */
@@ -324,10 +346,63 @@ export function keepSelection(
     return boxes.some(({ box }) => box.id === boxId) ? { type, id, list: "boxes" } : undefined;
 }
 
-/** Indexes of the rooms that use power, the largest consumer first. */
-export function getRoomsByPower({ rooms }: ElectricityModel): number[] {
+/** Indexes of the rooms that use power, or of the listed ones, the largest consumer first. */
+export function getRoomsByPower({ rooms }: ElectricityModel, isListed?: (index: number) => boolean): number[] {
     const power = (index: number) => rooms[index]?.total.power ?? 0;
-    return [...rooms.keys()].filter((index) => power(index) >= USING_FROM_W).sort((a, b) => power(b) - power(a));
+    return [...rooms.keys()].filter(isListed ?? ((index) => power(index) >= USING_FROM_W)).sort((a, b) => power(b) - power(a));
+}
+
+/**
+ * What the text finds in the names of the devices, boxes and rooms, or `undefined` without a word in it.
+ * Close spellings count only when nothing matches exactly. A device of the open place's tree isn't found again in the rest.
+ */
+export function searchElectricity(
+    model: ElectricityModel,
+    hass: HomeAssistant,
+    { rooms }: { rooms: Room[] },
+    text: string,
+    place?: ElectricityPlace,
+    tree?: RoomTree,
+): ElectricityMatches | undefined {
+    if (wordsOf(text).length === 0) return undefined;
+    const getDevices = (nodes: DeviceNode[]): ElectricityDevice[] => nodes.flatMap(({ device, children }) => [device, ...getDevices(children)]);
+    const placeDevices = getDevices(tree?.sections.flatMap(({ nodes }) => nodes) ?? []);
+    const search = (isClose: boolean): ElectricityMatches => {
+        const match: NameMatch = (name) => matchName(text, name, isClose);
+        const getFoundIds = (devices: ElectricityDevice[]) => devices.filter(({ name }) => match(name)).map(({ id }) => id);
+        const foundInPlace = new Set(getFoundIds(placeDevices));
+        return {
+            placeDevices: foundInPlace,
+            restDevices: new Set(getFoundIds(model.devices.map(({ device }) => device)).filter((id) => !foundInPlace.has(id))),
+            boxes: new Set(model.boxes.filter(({ box }) => match(box.displayName)).map(({ box }) => box.id)),
+            rooms: getRoomsByPower(model, (index) => index !== place && match(getRoomName(hass, rooms[index])) !== null),
+            match,
+        };
+    };
+    const exact = search(false);
+    const isFound = exact.placeDevices.size + exact.restDevices.size + exact.boxes.size + exact.rooms.length > 0;
+    return isFound ? exact : search(true);
+}
+
+/** The matches with everything above them, and what the selection lists besides. The number of rows under a row stays that of all of them. */
+export function getFoundSections(model: ElectricityModel, matches: ElectricityMatches, tree?: RoomTree, selection?: ElectricitySelection): FoundSections {
+    const rest = getTreeSections(model, () => true, { isCountedHere: () => true, withRooms: true, withEmptyBoxes: true });
+    const getSelected = (list: ElectricityList) => selection?.list === list ? selection : undefined;
+    return {
+        place: cutToMatches(tree?.sections ?? [], matches.placeDevices, new Set(), getSelected("tree")),
+        rest: cutToMatches(rest, matches.restDevices, matches.boxes, getSelected("boxes")),
+    };
+}
+
+/** The selection after a change of the text: in the part of the result that has found it, or `undefined` when its own name doesn't match. */
+export function keepFoundSelection(
+    { placeDevices, restDevices, boxes }: ElectricityMatches,
+    selection: ElectricitySelection,
+): ElectricitySelection | undefined {
+    const { type, id } = selection;
+    const list: ElectricityList | undefined = type === "device" && placeDevices.has(id) ? "tree"
+        : (type === "device" ? restDevices : boxes).has(id) ? "boxes" : undefined;
+    return list === selection.list ? selection : list && { type, id, list };
 }
 
 /** Ids of the device and of everything above it. */
@@ -598,11 +673,37 @@ interface NodeOptions {
     withRooms?: boolean;
 }
 
+/** Copies of the sections with only the matches of one list, what is above them, and what its selection lists. */
+function cutToMatches(
+    sections: TreeSection[],
+    devices: ReadonlySet<string>,
+    boxes: ReadonlySet<string>,
+    selection: ElectricitySelection | undefined,
+): TreeSection[] {
+    const selectedId = (type: ElectricitySelection["type"]) => selection?.type === type ? selection.id : undefined;
+    const [deviceId, boxId] = [selectedId("device"), selectedId("box")];
+    const hasSelection = ({ device, children, elsewhere }: DeviceNode): boolean =>
+        device.id === deviceId || [...children, ...(elsewhere?.nodes ?? [])].some(hasSelection);
+    // A selected row that is no match is listed only with everything on its breaker
+    const isUnfound = deviceId !== undefined && !devices.has(deviceId);
+    const cut = (node: DeviceNode, isKept = false): DeviceNode[] => {
+        if (node.device.id === deviceId || (isUnfound && hasSelection(node))) return [node];
+        const children = node.children.flatMap((child) => cut(child));
+        return isKept || devices.has(node.device.id) || children.length > 0
+            ? [{ ...node, children, otherThings: undefined, elsewhere: undefined }] : [];
+    };
+    return sections.flatMap((section) => {
+        const id = typeof section.heading === "object" ? section.heading.box.id : undefined;
+        const nodes = section.nodes.flatMap((node) => cut(node, id !== undefined && id === boxId));
+        return nodes.length > 0 || (id !== undefined && boxes.has(id)) ? [{ ...section, nodes }] : [];
+    });
+}
+
 /** The listed devices with everything above them, by box, then those in no box. */
 function getTreeSections(
     model: ElectricityModel,
     isListed: (reading: DeviceReading) => boolean,
-    options: NodeOptions & Required<Pick<NodeOptions, "isCountedHere">>,
+    { withEmptyBoxes = false, ...options }: NodeOptions & Required<Pick<NodeOptions, "isCountedHere">> & { withEmptyBoxes?: boolean },
 ): TreeSection[] {
     const isShown = (reading: DeviceReading): boolean => isListed(reading) || reading.children.some(isShown);
     const boxOf = ({ device }: DeviceReading) => model.boxes.find(({ box }) => box.id === device.boxId);
@@ -617,7 +718,7 @@ function getTreeSections(
             nodes,
             count: nodes.length,
         };
-    }).filter(({ count }) => count > 0);
+    }).filter(({ heading, count }) => count > 0 || (withEmptyBoxes && heading !== "no_box"));
 }
 
 function createNode(model: ElectricityModel, reading: DeviceReading, options: NodeOptions = {}): DeviceNode {

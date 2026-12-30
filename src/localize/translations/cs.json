@@ -83,7 +83,11 @@
     "rooms_one": "místnosti: {count}",
     "areas": "{areas}",
     "areas_more": "{areas} a další ({count})",
-    "details": "Podrobnosti"
+    "details": "Podrobnosti",
+    "search": "Hledat v domě",
+    "search_close": "Zavřít hledání",
+    "search_none": "Nic neodpovídá „{text}“",
+    "rest_of_house": "Zbytek domu"
   },
   "duration": {
     "week": "t"

@@ -3,6 +3,7 @@ import type { HomeAssistant } from "../../types/ha";
 import type { LocalizeFunction } from "../localize";
 import { DEFAULT_DEVICE_ICON, formatPower, getHouseShare, getPowerColor, type DeviceStatus, type PowerTotal } from "../utils/electricity";
 import type { ElectricityDevice } from "../utils/helman";
+import type { NameMatch } from "../utils/name-search";
 
 export const BOX_ICON = "mdi:dip-switch";
 
@@ -122,6 +123,13 @@ export const electricityStyles = [toneStyles, css`
         line-height: 14px;
     }
 
+    /* What a search has found in a name */
+    mark {
+        border-radius: 2px;
+        background: color-mix(in srgb, var(--primary-color) 45%, transparent);
+        color: inherit;
+    }
+
     .power {
         display: flex;
         flex-direction: column;
@@ -164,6 +172,14 @@ export function renderDeviceIcon(hass: HomeAssistant, device: ElectricityDevice)
     return !device.icon && control
         ? html`<ha-state-icon .hass=${hass} .stateObj=${control}></ha-state-icon>`
         : html`<ha-icon icon=${device.icon ?? DEFAULT_DEVICE_ICON}></ha-icon>`;
+}
+
+/** A name, with the parts marked that a search has found in it. */
+export function renderName(name: string, match?: NameMatch) {
+    const ranges = match?.(name);
+    if (!ranges) return name;
+    return html`${ranges.map(([start, end], index) =>
+        html`${name.slice(ranges[index - 1]?.[1] ?? 0, start)}<mark>${name.slice(start, end)}</mark>`)}${name.slice(ranges[ranges.length - 1][1])}`;
 }
 
 /** How many rows are directly under this one, on its icon; none for 0. */
