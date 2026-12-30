@@ -1,34 +1,36 @@
 import { LitElement, css, html, nothing } from "lit";
-import { customElement, property, state } from "lit/decorators.js";
+import { customElement, property } from "lit/decorators.js";
 import type { HomeAssistant } from "../../types/ha";
 import type { ScalableHousePlanConfig } from "../cards/scalable-house-plan";
 import { getLocalizeFunction, type LocalizeFunction } from "../localize";
 import { getRoomName } from "../utils/area-helpers";
 import {
     DEFAULT_DEVICE_ICON,
-    computeRoomTree,
+    computePlaceTree,
+    computeSharedTree,
+    countRows,
     formatPower,
     getBoxSections,
+    getRoomCount,
     getRoomsByPower,
-    getSharedNodes,
     getShownWhole,
     type BoxReading,
     type ElectricityList,
     type ElectricityModel,
+    type ElectricityPlace,
     type ElectricitySelection,
     type RoomTree,
     type TreeSection,
 } from "../utils/electricity";
-import { electricityStyles, renderGauge, renderPower, renderShareLine } from "./electricity-ui";
+import { electricityStyles, renderCount, renderGauge, renderPower, renderShareLine } from "./electricity-ui";
 import "./electricity-tree-shp";
 
-/** Beside the plan: the house's rooms by power and its distribution boxes, or the devices of one room. */
+/** Beside the plan: the house's rooms by power and its distribution boxes, or the devices of one room or those shared between rooms. */
 @customElement("electricity-panel-shp")
 export class ElectricityPanel extends LitElement {
     // Static styles
     static styles = [...electricityStyles, css`
         :host {
-            --electricity-header-height: 60px;
             display: block;
             isolation: isolate;
             box-sizing: border-box;
@@ -47,7 +49,7 @@ export class ElectricityPanel extends LitElement {
             align-items: center;
             gap: 8px;
             box-sizing: border-box;
-            min-height: var(--electricity-header-height);
+            min-height: 60px;
             /* Keeps a long name off the share line, two lines of it fit in the height */
             padding: 8px 6px;
             background: var(--card-background-color);
@@ -120,40 +122,44 @@ export class ElectricityPanel extends LitElement {
 
     // Private properties
     private _localize!: LocalizeFunction;
-    private _tree?: RoomTree;  // Of the open room, computed when what it depends on changes
+    private _tree?: RoomTree;  // Of the open place, computed when what it depends on changes
 
     // Public properties
     @property({ attribute: false }) public hass!: HomeAssistant;
     @property({ attribute: false }) public electricity!: ElectricityModel;
     @property({ attribute: false }) public config!: ScalableHousePlanConfig;
     @property({ attribute: false }) public limits!: number[];
-    /** The open room; the whole house without it. */
-    @property({ attribute: false }) public roomIndex?: number;
+    /** What is open; the whole house without it. */
+    @property({ attribute: false }) public place?: ElectricityPlace;
     @property({ attribute: false }) public selection?: ElectricitySelection;
     @property({ attribute: false }) public onSelect!: (selection: ElectricitySelection | undefined) => void;
-    @property({ attribute: false }) public onOpenRoom!: (roomIndex: number) => void;
+    @property({ attribute: false }) public onOpenRoom!: (place: ElectricityPlace) => void;
     @property({ attribute: false }) public onCloseRoom!: () => void;
-
-    // State properties
-    @state() private _isSharedUnfolded = false;
 
     // Lifecycle methods
     willUpdate(changedProperties: Map<string, unknown>) {
         this._localize = getLocalizeFunction(this.hass);
-        if (["electricity", "config", "roomIndex"].some((key) => changedProperties.has(key))) {
-            this._tree = this.roomIndex === undefined ? undefined
-                : computeRoomTree(this.electricity, this.hass, this.config.rooms[this.roomIndex], this.config.element_defaults);
+        if (["electricity", "config", "place"].some((key) => changedProperties.has(key))) {
+            this._tree = this.place === undefined ? undefined : computePlaceTree(this.electricity, this.hass, this.config, this.place);
+        }
+    }
+
+    updated(changedProperties: Map<string, unknown>) {
+        // The trees update after the panel and scroll to the selected row, which has to stay clear of the title
+        if (changedProperties.has("selection")) {
+            this.style.scrollPaddingTop = `${this.renderRoot.querySelector<HTMLElement>(".header")!.offsetHeight}px`;
         }
     }
 
     // Render method
     render() {
-        const { roomIndex, electricity } = this;
-        const total = roomIndex === undefined ? electricity.house : electricity.rooms[roomIndex]?.total;
+        const { place, electricity } = this;
+        const total = place === undefined ? electricity.house
+            : place === "shared" ? electricity.shared.total : electricity.rooms[place]?.total;
         const power = total ? renderPower(formatPower(total), getShownWhole(total, electricity.house), this._localize, "total") : nothing;
         return html`
             <div class="header">
-                ${roomIndex === undefined ? html`
+                ${place === undefined ? html`
                     <div class="room-name">${this._localize("electricity.house")}</div>
                     ${this._renderHouseMode()}
                     ${power}
@@ -161,12 +167,12 @@ export class ElectricityPanel extends LitElement {
                     <button class="close" title=${this._localize("electricity.show_house")} @click=${this.onCloseRoom}>
                         <ha-icon icon="mdi:close"></ha-icon>
                     </button>
-                    <div class="room-name">${getRoomName(this.hass, this.config.rooms[roomIndex])}</div>
+                    <div class="room-name">${place === "shared" ? this._localize("electricity.shared") : getRoomName(this.hass, this.config.rooms[place])}</div>
                     ${power}
                     ${total ? renderShareLine(total, null, electricity.house, this.limits) : nothing}
                 `}
             </div>
-            ${this._tree ? this._renderRoom(this._tree) : this._renderHouse()}
+            ${this._tree ? this._renderPlace(this._tree) : this._renderHouse()}
         `;
     }
 
@@ -201,30 +207,36 @@ export class ElectricityPanel extends LitElement {
                 <div class="label">${this._localize("electricity.rooms_by_power")}</div>
                 ${getRoomsByPower(this.electricity).map((index) => {
                     const { total, largest } = rooms[index]!;
+                    const room = this.config.rooms[index];
                     return html`
                         <button class="row room using" data-room-index=${index} @click=${() => this.onOpenRoom(index)}>
                             ${renderGauge(total, this.electricity.house, this.limits)}
-                            <ha-icon icon=${largest?.device.icon ?? DEFAULT_DEVICE_ICON}></ha-icon>
-                            <span class="text">${getRoomName(this.hass, this.config.rooms[index])}</span>
+                            <span class="icon">
+                                <ha-icon icon=${largest?.device.icon ?? DEFAULT_DEVICE_ICON}></ha-icon>
+                                ${renderCount(getRoomCount(this.electricity, this.hass, room, this.config.element_defaults))}
+                            </span>
+                            <span class="text">${getRoomName(this.hass, room)}</span>
                             <span class="value">${formatPower(total)}</span>
                         </button>
                     `;
                 })}
                 ${shared.devices.length > 0 ? html`
-                    <button class="row shared" aria-expanded=${this._isSharedUnfolded} @click=${this._toggleShared}>
+                    <button class="row shared" @click=${() => this.onOpenRoom("shared")}>
                         ${renderGauge(shared.total, this.electricity.house, this.limits)}
-                        <ha-icon icon="mdi:share-variant-outline"></ha-icon>
+                        <span class="icon">
+                            <ha-icon icon="mdi:share-variant-outline"></ha-icon>
+                            ${renderCount(countRows(computeSharedTree(this.electricity)))}
+                        </span>
                         <span class="text">${this._localize("electricity.shared")}</span>
                         <span class="value">${formatPower(shared.total)}</span>
                     </button>
-                    ${this._isSharedUnfolded ? this._renderTree("shared", [{ nodes: getSharedNodes(this.electricity) }]) : nothing}
                 ` : nothing}
             </div>
             ${this._renderBoxes("electricity.boxes", boxes)}
         `;
     }
 
-    private _renderRoom({ sections, boxes }: RoomTree) {
+    private _renderPlace({ sections, boxes }: RoomTree) {
         return html`
             ${sections.length > 0 ? this._renderTree("tree", sections) : html`<div class="empty">${this._localize("electricity.no_devices")}</div>`}
             ${this._renderBoxes("electricity.boxes_in_room", boxes)}
@@ -259,11 +271,5 @@ export class ElectricityPanel extends LitElement {
         const option = detail.item.value;
         if (option === this.electricity.houseMode?.option) return;
         this.hass.callService("select", "select_option", { entity_id: this.electricity.houseModeEntityId, option });
-    };
-
-    private _toggleShared = () => {
-        this._isSharedUnfolded = !this._isSharedUnfolded;
-        // The way of a device that is no longer listed would stay on the plan
-        if (!this._isSharedUnfolded && this.selection?.list === "shared") this.onSelect(undefined);
     };
 }

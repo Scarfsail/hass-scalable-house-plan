@@ -118,23 +118,31 @@ export interface DeviceNode {
     whole?: PowerTotal;
     notes: DeviceNote[];
     children: DeviceNode[];
+    /** The rows directly under it, also while they are not listed. The devices of other rooms are none. */
+    count: number;
     /** What it reads beyond the devices under it. */
     otherThings?: {
         power: PowerTotal;
-        /** Where it counts when that is not this room: an area, or `null` for none. */
-        countedElsewhere?: string | null;
+        /** Whether it counts in the open place; in the house everything does. */
+        isCountedHere: boolean;
+        /** The area it counts in, or `null` for none. */
+        areaId: string | null;
     };
     /** The devices under it that are not in this room. */
     elsewhere?: { nodes: DeviceNode[]; roomCount: number };
 }
 
 export interface TreeSection {
-    /** The devices shared between rooms have none. */
-    heading?: BoxReading | "no_box" | "not_in_helman";
-    /** The open room's part of what a box as the heading uses. */
+    heading: BoxReading | "no_box" | "not_in_helman";
+    /** The open place's part of what a box as the heading uses. */
     roomPart?: PowerTotal;
     nodes: DeviceNode[];
+    /** The rows directly under the heading, also while a box doesn't list them. */
+    count: number;
 }
+
+/** What the panel shows instead of the house: a room by its index, or the power shared between rooms. */
+export type ElectricityPlace = number | "shared";
 
 export interface RoomTree {
     sections: TreeSection[];
@@ -143,7 +151,7 @@ export interface RoomTree {
 }
 
 /** The lists of the panel. The same device or box can be in several at once, a box in the tree is a heading. */
-export type ElectricityList = "tree" | "boxes" | "shared";
+export type ElectricityList = "tree" | "boxes";
 
 /** The selected row, and the list it was tapped in. */
 export interface ElectricitySelection {
@@ -215,61 +223,92 @@ export function computeRoomTree(model: ElectricityModel, hass: HomeAssistant, ro
     const placedEntityIds = getRoomEntityIds(hass, room, elementDefaults);
     const isInRoom = ({ device }: DeviceReading) =>
         device.areaIds.includes(room.area!) || device.entityIds.some((id) => placedEntityIds.has(id));
-    const isShown = (reading: DeviceReading): boolean => isInRoom(reading) || reading.children.some(isShown);
-    const boxOf = ({ device }: DeviceReading) => model.boxes.find(({ box }) => box.id === device.boxId);
-
-    const shown = getTopLevel(model).filter(isShown);
-    const sections: TreeSection[] = [...model.boxes, undefined].map((box) => ({
-        heading: box ?? "no_box",
-        roomPart: box?.total && room.area
-            ? sumOwnPower(model.devices.filter(({ device }) => device.boxId === box.box.id && device.countedAreaId === room.area)) : undefined,
-        nodes: shown.filter((reading) => boxOf(reading) === box).map((reading) => createNode(model, reading, { room, isShown })),
-    }));
-    sections.push({
-        heading: "not_in_helman",
-        nodes: readUnknownDevices(model, hass, placedEntityIds).map((reading) => createNode(model, reading)),
+    const sections = getTreeSections(model, isInRoom, {
+        isCountedHere: ({ device }) => device.countedAreaId === room.area,
+        partOf: room.area ? "livePower" : undefined,
     });
-    return {
-        sections: sections.filter(({ nodes }) => nodes.length > 0),
-        boxes: model.boxes.filter(({ box }) => box.areaId !== null && box.areaId === room.area),
-    };
+    const unknown = readUnknownDevices(model, hass, placedEntityIds).map((reading) => createNode(model, reading));
+    if (unknown.length > 0) sections.push({ heading: "not_in_helman", nodes: unknown, count: unknown.length });
+    return { sections, boxes: model.boxes.filter(({ box }) => box.areaId !== null && box.areaId === room.area) };
 }
 
-/** The boxes with their devices from all rooms under the one that is selected in this list, or that a selected device is in. */
-export function getBoxSections(model: ElectricityModel, boxes: BoxReading[], selection?: ElectricitySelection): TreeSection[] {
-    const { type, id } = selection?.list === "boxes" ? selection : {};
-    const openId = type === "device" ? model.devices.find(({ device }) => device.id === id)?.device.boxId : id;
-    return boxes.map((heading) => ({
-        heading,
-        nodes: heading.box.id !== openId ? [] : getTopLevel(model).filter(({ device }) => device.boxId === openId)
-            .map((reading) => createNode(model, reading, { withRooms: true })),
-    }));
+/** The devices shared between rooms with everything above them, and the part of their power that counts as shared. */
+export function computeSharedTree(model: ElectricityModel): RoomTree {
+    const shared = new Set(model.shared.devices);
+    const isShared = (reading: DeviceReading) => shared.has(reading);
+    // The own power, as in the total of the shared devices
+    return { sections: getTreeSections(model, isShared, { isCountedHere: isShared, partOf: "ownPower", withRooms: true }), boxes: [] };
 }
 
-/** The devices shared between rooms, only with the power that counts as shared. */
-export function getSharedNodes(model: ElectricityModel): DeviceNode[] {
-    return model.shared.devices.map((reading) => {
-        const node = createNode(model, reading, { withRooms: true });
-        return node.status.power === null ? node
-            : { ...node, status: toStatus({ power: reading.ownPower!, isEstimated: reading.device.isEstimated }) };
-    });
-}
-
-/** The selection in another view, a room or the house; `undefined` when that doesn't list the device or box at once. */
-export function keepSelection(
+/** The tree of what is open in the panel. */
+export function computePlaceTree(
     model: ElectricityModel,
     hass: HomeAssistant,
     { rooms, element_defaults }: { rooms: Room[]; element_defaults?: ElementDefaultConfig[] },
+    place: ElectricityPlace,
+): RoomTree {
+    return place === "shared" ? computeSharedTree(model) : computeRoomTree(model, hass, rooms[place], element_defaults);
+}
+
+// Computed once for a room object: a change in Helman or in the registry may need a page refresh
+const roomCounts = new WeakMap<Room, number>();
+
+/** How many rows are on the first level of the room's tree, over all boxes. */
+export function getRoomCount(model: ElectricityModel, hass: HomeAssistant, room: Room, elementDefaults?: ElementDefaultConfig[]): number {
+    let count = roomCounts.get(room);
+    if (count === undefined) {
+        count = countRows(computeRoomTree(model, hass, room, elementDefaults));
+        roomCounts.set(room, count);
+    }
+    return count;
+}
+
+/** The rows on the first level of a tree. */
+export function countRows({ sections }: RoomTree): number {
+    return sections.reduce((total, { count }) => total + count, 0);
+}
+
+/**
+ * The boxes with their devices from all rooms under the one that is selected in this list, or that a selected device is in.
+ * Everything under the breaker or other device on the way to the selected one is listed too.
+ */
+export function getBoxSections(model: ElectricityModel, boxes: BoxReading[], selection?: ElectricitySelection): TreeSection[] {
+    const { type, id } = selection?.list === "boxes" ? selection : {};
+    const way = type === "device" ? getWay(model, id!) : [];
+    const openId = type === "device" ? way[0]?.device.boxId : id;
+    const topLevel = getTopLevel(model);
+    return boxes.map((heading) => {
+        const inBox = topLevel.filter(({ device }) => device.boxId === heading.box.id);
+        return {
+            heading,
+            nodes: heading.box.id !== openId ? []
+                : inBox.map((reading) => createNode(model, reading, { withRooms: true, isShown: reading === way[0] ? () => true : undefined })),
+            count: inBox.length,
+        };
+    });
+}
+
+/** One level up from the selection, in the same list: the device it hangs on, else its box. */
+export function getSelectionAbove(model: ElectricityModel, { type, id, list }: ElectricitySelection): ElectricitySelection | undefined {
+    const reading = type === "device" ? model.devices.find(({ device }) => device.id === id) : undefined;
+    if (reading?.parent) return { type: "device", id: reading.parent.device.id, list };
+    return reading?.device.boxId ? { type: "box", id: reading.device.boxId, list } : undefined;
+}
+
+/** The selection in another place, or without one in the house; `undefined` when that doesn't list the device or box at once. */
+export function keepSelection(
+    model: ElectricityModel,
+    hass: HomeAssistant,
+    config: { rooms: Room[]; element_defaults?: ElementDefaultConfig[] },
     { type, id }: ElectricitySelection,
-    openRoomIndex?: number,
+    place?: ElectricityPlace,
 ): ElectricitySelection | undefined {
-    const { sections, boxes }: RoomTree = openRoomIndex === undefined ? { sections: [], boxes: model.boxes }
-        : computeRoomTree(model, hass, rooms[openRoomIndex], element_defaults);
+    const { sections, boxes }: RoomTree = place === undefined ? { sections: [], boxes: model.boxes } : computePlaceTree(model, hass, config, place);
     const isListed = (node: DeviceNode): boolean => node.device.id === id || node.children.some(isListed);
     if (sections.some(({ heading, nodes }) => type === "device" ? nodes.some(isListed) : typeof heading === "object" && heading.box.id === id)) {
         return { type, id, list: "tree" };
     }
-    const boxId = type === "box" ? id : getTopLevel(model).find(({ device }) => device.id === id)?.device.boxId;
+    const boxId = type === "box" ? id : model.devices.find(({ device }) => device.id === id)?.device.boxId;
     return boxes.some(({ box }) => box.id === boxId) ? { type, id, list: "boxes" } : undefined;
 }
 
@@ -539,37 +578,67 @@ function toDevice(hass: HomeAssistant, entityId: string): ElectricityDevice {
 interface NodeOptions {
     /** Which of the devices under it are shown at once, the rest are `elsewhere`. Without it nothing is under the row. */
     isShown?: (reading: DeviceReading) => boolean;
-    room?: Room;
+    /** What counts in the open place; everything without it. */
+    isCountedHere?: (reading: DeviceReading) => boolean;
+    /** Split a breaker or a device with others under it into the part that counts here, a sum of this power, and the whole. */
+    partOf?: "ownPower" | "livePower";
     /** Name its rooms under the name. */
     withRooms?: boolean;
 }
 
+/** The listed devices with everything above them, by box, then those in no box. */
+function getTreeSections(
+    model: ElectricityModel,
+    isListed: (reading: DeviceReading) => boolean,
+    options: NodeOptions & Required<Pick<NodeOptions, "isCountedHere">>,
+): TreeSection[] {
+    const isShown = (reading: DeviceReading): boolean => isListed(reading) || reading.children.some(isShown);
+    const boxOf = ({ device }: DeviceReading) => model.boxes.find(({ box }) => box.id === device.boxId);
+
+    const shown = getTopLevel(model).filter(isShown);
+    return [...model.boxes, undefined].map((box): TreeSection => {
+        const nodes = shown.filter((reading) => boxOf(reading) === box).map((reading) => createNode(model, reading, { ...options, isShown }));
+        return {
+            heading: box ?? "no_box",
+            roomPart: box?.total && options.partOf
+                ? sumOwnPower(model.devices.filter((reading) => reading.device.boxId === box.box.id && options.isCountedHere(reading))) : undefined,
+            nodes,
+            count: nodes.length,
+        };
+    }).filter(({ count }) => count > 0);
+}
+
 function createNode(model: ElectricityModel, reading: DeviceReading, options: NodeOptions = {}): DeviceNode {
     const { device, ownPower } = reading;
-    const { room, isShown, withRooms = false } = options;
-    const node: DeviceNode = { device, status: getStatus(reading), notes: getNotes(model, reading, withRooms), children: [] };
+    const { isShown, isCountedHere = () => true, partOf, withRooms = false } = options;
+    // A meter behind a cut keeps its old reading
+    const otherPower = reading.children.length > 0 && ownPower !== null && ownPower >= USING_FROM_W && hasPower(reading) ? ownPower : undefined;
+    const node: DeviceNode = {
+        device, status: getStatus(reading), notes: getNotes(model, reading, withRooms), children: [],
+        count: (isShown ? reading.children.filter(isShown) : reading.children).length + (otherPower === undefined ? 0 : 1),
+    };
     if (!isShown) return node;
 
-    // In the open room a breaker or a device with others under it shows this room's part
-    if (room?.area && !withRooms && node.status.tone === "using" && (device.isBreaker || reading.children.length > 0)) {
-        const part = sumOwnPower([reading, ...getAllUnder(reading)].filter((item) => item.device.countedAreaId === room.area), "livePower");
+    // An idle row can be over an old reading that counts as shared
+    const isSplit = node.status.tone === "using" || (partOf === "ownPower" && node.status.power !== null);
+    if (partOf && isSplit && (device.isBreaker || reading.children.length > 0)) {
+        const part = sumOwnPower([reading, ...getAllUnder(reading)].filter(isCountedHere), partOf);
         node.whole = getShownWhole(part, node.status.power);
-        if (node.whole) node.status = toStatus(part);
+        // The shared parts add up to their total, also when the breaker reads less than what is under it
+        if (node.whole || partOf === "ownPower") node.status = toStatus(part);
     }
 
     const children = [...reading.children].sort(byPower);
     const elsewhere = children.filter((child) => !isShown(child));
     node.children = children.filter(isShown).map((child) => createNode(model, child, options));
-    // A meter behind a cut keeps its old reading
-    if (children.length > 0 && ownPower !== null && ownPower >= USING_FROM_W && hasPower(reading)) {
+    if (otherPower !== undefined) {
         node.otherThings = {
-            power: { power: ownPower, isEstimated: device.isEstimated },
-            countedElsewhere: device.countedAreaId === room?.area ? undefined : device.countedAreaId,
+            power: { power: otherPower, isEstimated: device.isEstimated }, isCountedHere: isCountedHere(reading), areaId: device.countedAreaId,
         };
     }
     if (elsewhere.length > 0) {
         node.elsewhere = {
-            nodes: elsewhere.map((child) => createNode(model, child, { room, isShown: () => true, withRooms: true })),
+            nodes: elsewhere.map((child) => createNode(model, child, { isCountedHere, isShown: () => true, withRooms: true })),
             roomCount: new Set(elsewhere.flatMap((child) => child.device.areaIds)).size,
         };
     }
