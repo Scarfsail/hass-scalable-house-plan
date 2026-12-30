@@ -5,7 +5,7 @@ import type { ElectricityViewConfig, Room, EntityConfig, PositionScalingMode } f
 import type { ScalableHousePlanConfig } from "./scalable-house-plan";
 import { sharedStyles } from "./editor-components/shared-styles";
 import { loadHaEntityPicker } from "../utils/load-ha-elements";
-import { LIMIT_COLORS, getElectricityViewOptions } from "../utils/electricity";
+import { LIMIT_COLORS, getElectricityViewOptions, parseSwitchOffset } from "../utils/electricity";
 import { loadHelmanAreas } from "../utils/helman";
 import { generateElementKey } from "../components/element-renderer-shp";
 import { getLocalizeFunction, type LocalizeFunction } from "../localize";
@@ -1095,7 +1095,9 @@ export class ScalableHousePlanEditor extends LitElement implements LovelaceCardE
     private _renderElectricityView() {
         const options = getElectricityViewOptions(this._config.electricity_view);
         const positions = ['top_left', 'top_right', 'bottom_left', 'bottom_right', 'hidden'];
-        const slider = (max: number, unit: string) => ({ number: { min: 0, max, mode: 'slider', unit_of_measurement: unit } });
+        // As text: the selector shows the number 0 as empty
+        const offset = (option: 'offset_x' | 'offset_y') => this._renderElectricityOption(option, this.localize(`editor.electricity_${option}`),
+            String(options[option]), { text: {} }, this.localize('editor.electricity_offset_helper'), parseSwitchOffset);
         return html`
             <div class="electricity-view">
                 <div class="secondary">${this.localize('editor.electricity_view_helper')}</div>
@@ -1105,9 +1107,12 @@ export class ScalableHousePlanEditor extends LitElement implements LovelaceCardE
                         options: positions.map((value) => ({ value, label: this.localize(`editor.${value}`) })),
                     },
                 })}
-                ${this._renderElectricityOption('offset_x', this.localize('editor.electricity_offset_x'), options.offset_x, slider(40, '%'))}
-                ${this._renderElectricityOption('offset_y', this.localize('editor.electricity_offset_y'), options.offset_y, slider(40, '%'))}
-                ${this._renderElectricityOption('return_after', this.localize('editor.electricity_return_after'), options.return_after, slider(15, 'min'),
+                ${offset('offset_x')}
+                ${offset('offset_y')}
+                ${this._renderElectricityOption('show_power', this.localize('editor.electricity_show_power'), options.show_power, { boolean: {} },
+                    this.localize('editor.electricity_show_power_helper'))}
+                ${this._renderElectricityOption('return_after', this.localize('editor.electricity_return_after'), options.return_after,
+                    { number: { min: 0, max: 15, mode: 'slider', unit_of_measurement: 'min' } },
                     this.localize('editor.electricity_return_after_helper'))}
                 <div>${this.localize('editor.electricity_limits')}</div>
                 <div class="limits">
@@ -1130,7 +1135,8 @@ export class ScalableHousePlanEditor extends LitElement implements LovelaceCardE
         `;
     }
 
-    private _renderElectricityOption(option: keyof ElectricityViewConfig, label: string, value: unknown, selector: object, helper?: string) {
+    private _renderElectricityOption(option: keyof ElectricityViewConfig, label: string, value: unknown, selector: object, helper?: string,
+        parse = (value: unknown) => value) {
         return html`
             <ha-selector
                 data-option=${option}
@@ -1140,14 +1146,14 @@ export class ScalableHousePlanEditor extends LitElement implements LovelaceCardE
                 .required=${false}
                 .value=${value}
                 .helper=${helper}
-                @value-changed=${(ev: CustomEvent) => this._electricityOptionChanged(ev, option, ev.detail.value)}
+                @value-changed=${(ev: CustomEvent) => this._electricityOptionChanged(ev, option, parse(ev.detail.value))}
             ></ha-selector>
         `;
     }
 
     private _electricityOptionChanged(ev: CustomEvent, option: keyof ElectricityViewConfig, value: unknown): void {
         ev.stopPropagation();
-        if (ev.detail.value === undefined) return;  // An emptied number field
+        if (ev.detail.value === undefined || value === undefined) return;  // An emptied field, or a text that is no offset
         this._config = { ...this._config, electricity_view: { ...this._config.electricity_view, [option]: value } };
         this._configChanged();
     }
