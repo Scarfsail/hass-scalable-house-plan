@@ -10,6 +10,7 @@ import {
     formatPower,
     getAreaPower,
     getBoxSections,
+    getFoundSections,
     getElectricityViewOptions,
     getHousePower,
     getHouseShare,
@@ -18,7 +19,9 @@ import {
     getRoomCount,
     getRoomsByPower,
     getSelectionAbove,
+    keepFoundSelection,
     keepSelection,
+    searchElectricity,
     type DeviceNode,
     type DeviceState,
     type ElectricityPlace,
@@ -1068,6 +1071,151 @@ test.describe("a room's tree", () => {
                 { boxes: [box("one", { areaId: "a", fedBy: "two" }), box("two", { areaId: "b", fedBy: "one" })] });
             expect(highlight("box", "one")).toMatchObject({ rooms: ["c", "d"], lines: ["b > a: -", "a > c: -", "b > d: -"] });
             expect(highlight("device", "x")).toMatchObject({ rooms: ["c"], lines: ["b > a: -", "a > c: -"] });
+        });
+    });
+
+    test.describe("a search", () => {
+        const [inA, inB] = [{ areaIds: ["a"] }, { areaIds: ["b"] }];
+        const HOUSE = [
+            inBox("main", breaker("lights", { areaIds: ["a", "b"], roomCircuit: ["lights"], children: [
+                device("ceiling light", inA), device("floor lamp", inA), device("hallway light", inB), device("attic lamp", inB),
+            ] })),
+            inBox("main", breaker("sockets", { children: [device("plug", { children: [device("tv")] })] })),
+            inBox("garage box", device("charger", { areaIds: ["c"] })),
+            device("sauna", { areaIds: ["d"] }),
+        ];
+        const VALUES = {
+            "switch.lights": "on", "sensor.lights": 40, "sensor.floor lamp": 12, "sensor.hallway light": 7, "sensor.attic lamp": 5,
+            "switch.sockets": "on", "sensor.sockets": 90, "sensor.plug": 90, "sensor.tv": 80, "sensor.charger": 3000, "switch.garland": "on",
+        };
+        const AREAS = { a: "Living room", b: "Kitchen", c: "Garage", d: "Bathroom", e: "Fauna" };
+
+        /** A search in the house, with a room open or in the shared power. */
+        function search(text: string, place?: string) {
+            const { model, hass, rooms, tree: roomTree } = open(HOUSE, VALUES, {
+                boxes: [box("main", { areaId: "a" }), box("garage box"), box("spare")], entities: [{ entity: "switch.garland", plan: {} }],
+            });
+            Object.assign(hass, { areas: Object.fromEntries(Object.entries(AREAS).map(([id, name]) => [id, { name }])) });
+            const tree = place === "a" ? roomTree : place === "shared" ? computeSharedTree(model) : undefined;
+            const matches = searchElectricity(model, hass, { rooms }, text, place === "a" ? 0 : place === "shared" ? place : undefined, tree);
+            return { model, tree, rooms, matches };
+        }
+
+        /** Rows as nested ids, with the rest of a breaker and what is folded in it. */
+        const rowsOf = (nodes: DeviceNode[]): unknown[] => nodes.map(({ device, children, otherThings, elsewhere }) => {
+            const under = [...rowsOf(children), ...(otherThings ? ["other things"] : []), ...(elsewhere ? [{ more: rowsOf(elsewhere.nodes) }] : [])];
+            return under.length > 0 ? [device.id, under] : device.id;
+        });
+
+        /** The parts of the result that have a match. */
+        function find(text: string, place?: string, selection?: ElectricitySelection) {
+            const { model, tree, rooms, matches } = search(text, place);
+            if (!matches) return undefined;
+            const found = getFoundSections(model, matches, tree, selection);
+            const sectionsOf = (sections: TreeSection[]) =>
+                Object.fromEntries(sections.map(({ heading, nodes }) => [typeof heading === "object" ? heading.box.id : heading, rowsOf(nodes)]));
+            return {
+                ...(found.place.length > 0 && { place: sectionsOf(found.place) }),
+                ...(matches.rooms.length > 0 && { rooms: matches.rooms.map((index) => rooms[index].area) }),
+                ...(found.rest.length > 0 && { rest: sectionsOf(found.rest) }),
+            };
+        }
+
+        const LIGHT_IN_A = { place: { main: [["lights", ["ceiling light"]]] }, rest: { main: [["lights", ["hallway light"]]] } };
+        const results: [title: string, text: string, place: string | undefined, expected: object | undefined][] = [
+            ["lamps under their breaker, the largest first", "lamp", undefined, { rest: { main: [["lights", ["floor lamp", "attic lamp"]]] } }],
+            ["a breaker that matches, with only the matching lamps", "light", undefined, { rest: { main: [["lights", ["hallway light", "ceiling light"]]] } }],
+            ["a breaker that matches alone", "lights", undefined, { rest: { main: ["lights"] } }],
+            ["a box by its name", "main", undefined, { rest: { main: [] } }],
+            ["a box with nothing in it", "spare", undefined, { rest: { spare: [] } }],
+            ["a box of the open room's tree, only in the rest", "main", "a", { rest: { main: [] } }],
+            ["a device in no box", "sauna", undefined, { rest: { no_box: ["sauna"] } }],
+            ["the open room before the rest, each match once", "light", "a", LIGHT_IN_A],
+            ["a breaker found in the open room, not again in the rest", "lights", "a", { place: { main: ["lights"] } }],
+            ["a device folded in the open room, in the rest", "hallway", "a", { rest: { main: [["lights", ["hallway light"]]] } }],
+            ["a device that Helman doesn't know, in the open room", "garland", "a", { place: { not_in_helman: ["switch.garland"] } }],
+            ["the same device, not from the house", "garland", undefined, {}],
+            ["the shared power", "light", "shared", { place: { main: ["lights"] }, rest: { main: [["lights", ["hallway light", "ceiling light"]]] } }],
+            ["rooms by power, also one that uses nothing", "room", undefined, { rooms: ["a", "d"] }],
+            ["rooms without the open one", "room", "a", { rooms: ["d"] }],
+            ["a room and a box", "garage", undefined, { rooms: ["c"], rest: { "garage box": [] } }],
+            ["a close spelling, when nothing matches exactly", "ligth", "a", LIGHT_IN_A],
+            ["no close spelling of a room beside a device", "sauna", "a", { rest: { no_box: ["sauna"] } }],
+            ["no close spelling of a device beside a room", "fauna", "a", { rooms: ["e"] }],
+            ["both when neither matches exactly", "auna", "a", { rooms: ["e"], rest: { no_box: ["sauna"] } }],
+            ["both by a close spelling", "xauna", "a", { rooms: ["e"], rest: { no_box: ["sauna"] } }],
+            ["never other things", "other", "a", {}],
+            ["no match", "xyz", "a", {}],
+            ["no word", "  ", "a", undefined],
+        ];
+        for (const [title, text, place, expected] of results) {
+            test(`finds ${title}`, () => {
+                expect(find(text, place)).toEqual(expected);
+            });
+        }
+
+        const LIGHTS_WHOLE = ["lights", ["floor lamp", "hallway light", "attic lamp", "ceiling light", "other things"]];
+        const LIGHTS_IN_A = ["lights", ["floor lamp", "ceiling light", "other things", { more: ["hallway light", "attic lamp"] }]];
+        const PLUG = ["plug", ["tv", "other things"]];
+        const [CEILING, HALLWAY] = [["lights", ["ceiling light"]], ["lights", ["hallway light"]]];
+        // With room A open
+        const taps: [title: string, text: string, selection: [ElectricitySelection["list"], ElectricitySelection["type"], id: string], inMain: unknown[]][] = [
+            ["a box of the room: the rows directly in it", "light", ["tree", "box", "main"], [CEILING, "sockets"]],
+            ["a box of the rest: the rows directly in it", "light", ["boxes", "box", "main"], [HALLWAY, "sockets"]],
+            ["a breaker in the room: everything under it", "light", ["tree", "device", "lights"], [LIGHTS_IN_A]],
+            ["a breaker in the rest: everything under it", "light", ["boxes", "device", "lights"], [LIGHTS_WHOLE]],
+            ["a found plug: everything under it", "plug", ["tree", "device", "plug"], [["sockets", [PLUG]]]],
+            ["a found lamp in the room: nothing more", "light", ["tree", "device", "ceiling light"], [CEILING]],
+            ["a found lamp in the rest: nothing more", "light", ["boxes", "device", "hallway light"], [HALLWAY]],
+            ["a lamp in the room that is no match: everything on its breaker", "light", ["tree", "device", "floor lamp"], [LIGHTS_IN_A]],
+            ["a lamp in the rest that is no match: everything on its breaker", "light", ["boxes", "device", "attic lamp"], [LIGHTS_WHOLE]],
+            ["a lamp in the rest that is a match only in the room", "light", ["boxes", "device", "ceiling light"], [LIGHTS_WHOLE]],
+            ["a device under a plug, that is no match", "plug", ["tree", "device", "tv"], [["sockets", [PLUG]]]],
+            ["a breaker of a selected box in the room, that is no match", "light", ["tree", "device", "sockets"], [CEILING, ["sockets", [PLUG]]]],
+            ["a breaker of a selected box in the rest, that is no match", "light", ["boxes", "device", "sockets"], [HALLWAY, ["sockets", [PLUG]]]],
+            ["a lamp folded in the room", "ceiling", ["tree", "device", "attic lamp"], [LIGHTS_IN_A]],
+            ["a lamp folded in the room, that is a match in the rest", "light", ["tree", "device", "hallway light"], [LIGHTS_IN_A]],
+        ];
+        for (const [title, text, [list, type, id], main] of taps) {
+            test(`a tap lists more only in its own part, on ${title}`, () => {
+                expect(find(text, "a", { type, id, list })).toEqual({ ...find(text, "a"), [list === "tree" ? "place" : "rest"]: { main } });
+            });
+        }
+
+        test("the rows keep their number, their watts and the originals", () => {
+            const { model, tree, matches } = search("light", "a");
+            const before = JSON.stringify(tree);
+            const { place, rest } = getFoundSections(model, matches!, tree);
+            const [inPlace, inRest] = [place[0], rest[0]];
+            expect([inPlace.count, inPlace.nodes[0].count, inPlace.roomPart?.power, inPlace.nodes[0].status.power?.power]).toEqual([2, 3, 102, 12]);
+            // The whole box, and all four lamps
+            expect([inRest.count, inRest.nodes[0].count, inRest.roomPart, inRest.nodes[0].status.power?.power]).toEqual([2, 5, undefined, 40]);
+            expect(JSON.stringify(tree)).toBe(before);
+        });
+
+        test("a changed text keeps the selection where it finds it by its own name", () => {
+            const lists: [type: "box" | "device", id: string, text: string, tree: string | undefined, boxes: string | undefined][] = [
+                ["device", "ceiling light", "light", "tree", "tree"],
+                ["device", "ceiling light", "ligth", "tree", "tree"],
+                ["device", "ceiling light", "xyz", undefined, undefined],
+                // Its breaker is found, or a lamp under it
+                ["device", "floor lamp", "lights", undefined, undefined],
+                ["device", "lights", "floor", undefined, undefined],
+                ["device", "hallway light", "light", "boxes", "boxes"],
+                ["device", "switch.garland", "garland", "tree", "tree"],
+                ["box", "main", "main", "boxes", "boxes"],
+                ["box", "main", "light", undefined, undefined],
+            ];
+            for (const [type, id, text, ...expected] of lists) {
+                const { matches } = search(text, "a");
+                for (const [index, list] of (["tree", "boxes"] as const).entries()) {
+                    const selection: ElectricitySelection = { type, id, list };
+                    const kept = keepFoundSelection(matches!, selection);
+                    expect(kept, `${id} in ${list}, ${text}`).toEqual(expected[index] && { type, id, list: expected[index] });
+                    // A new object would scroll to it
+                    if (expected[index] === list) expect(kept).toBe(selection);
+                }
+            }
         });
     });
 });

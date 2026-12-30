@@ -83,7 +83,11 @@
     "rooms_one": "{count} room",
     "areas": "{areas}",
     "areas_more": "{areas} and {count} more",
-    "details": "Details"
+    "details": "Details",
+    "search": "Search the house",
+    "search_close": "Close the search",
+    "search_none": "Nothing matches \"{text}\"",
+    "rest_of_house": "Rest of the house"
   },
   "duration": {
     "week": "w"

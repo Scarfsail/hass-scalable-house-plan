@@ -418,7 +418,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         }
         const isRoomChanged = changedProperties.has('_electricityRooms');
         if (isRoomChanged && this._selection) {
-            this._selection = keepSelection(this._electricity!, this._hass!, this.config!, this._selection, this._electricityEntry?.place);
+            this._selection = this._keepSelection(this._selection);
         }
         if (isModelChanged || isRoomChanged || changedProperties.has('_selection')) {
             this._highlight = this._selection && computeHighlight(
@@ -716,6 +716,11 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         }
     }
 
+    /** The selection when the open place lists it in a new panel. */
+    private _keepSelection(selection: ElectricitySelection): ElectricitySelection | undefined {
+        return keepSelection(this._electricity!, this._hass!, this.config!, selection, this._electricityEntry?.place);
+    }
+
     private _selectInPanel = (selection: ElectricitySelection | undefined) => {
         this._selection = selection;
     };
@@ -853,6 +858,10 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
 
     private _openEntitiesView() {
         this._flushHass();
+        // They take the place of the panel too, and Back builds a new one, without a search and folded
+        if (this._selection) {
+            this._selection = this._keepSelection(this._selection);
+        }
         this._currentView = 'entities';
         this._pushHistory('room-entities');
         this.requestUpdate();
@@ -919,6 +928,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         // Listen for browser back button
         window.addEventListener('popstate', this._handlePopState);
         window.addEventListener('pointerdown', this._restartReturnTimer, true);
+        window.addEventListener('input', this._restartReturnTimer, true);
         this.addEventListener('hass-more-info', this._handleMoreInfo);
         this.addEventListener('shp-door-window-detail', this._handleDoorWindowDetail);
 
@@ -942,6 +952,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         // Remove popstate listener
         window.removeEventListener('popstate', this._handlePopState);
         window.removeEventListener('pointerdown', this._restartReturnTimer, true);
+        window.removeEventListener('input', this._restartReturnTimer, true);
         this.removeEventListener('hass-more-info', this._handleMoreInfo);
         this.removeEventListener('shp-door-window-detail', this._handleDoorWindowDetail);
     }
