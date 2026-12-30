@@ -889,9 +889,19 @@ test.describe("Scalable House Plan - electricity view", () => {
     const planArea = (page: Page) => page.locator("scalable-house-plan .plan-area").first();
     const layer = (page: Page) => page.locator("electricity-layer-shp");
     const labels = (page: Page) => layer(page).locator(".power");
+    /** A row's share line in pixels: its length, and those of the part in colour and of the whole in grey. */
+    const shareLine = (target: Locator) => target.locator(".share-line").evaluate((line) => {
+        const [length, part, whole] = [line, line.querySelector(".share:not(.neutral)"), line.querySelector(".neutral")].map((el) => el?.getBoundingClientRect().width);
+        return { length, part, whole };
+    });
     const detail = (page: Page) => page.locator("scalable-house-plan-detail");
     const panel = (page: Page) => page.locator("electricity-panel-shp");
     const panelTitle = (page: Page) => panel(page).locator(".room-name");
+    /** Home Assistant keeps its sidebar docked for a moment after a resize, which narrows the panel. */
+    const resize = async (page: Page, width: 1280 | 390) => {
+        await page.setViewportSize({ width, height: 844 });
+        await expect.poll(async () => (await panel(page).boundingBox())!.width).toBe(width === 390 ? 390 : 380);
+    };
     const electricityOpen = (page: Page) => page.evaluate(() => (window as any).__shp.el._electricityView as boolean);
     const serviceCalls = (page: Page) => page.evaluate(() => (window as any).__shp.calls.map((call: any) => call.args));
     const historyView = (page: Page) => page.evaluate(() => window.history.state?.view);
@@ -1086,7 +1096,7 @@ test.describe("Scalable House Plan - electricity view", () => {
         await expect(panel(page)).toHaveCount(0);
     });
 
-    test("the panel shows the house: rooms by power with their gauges, then the shared power", async ({ page }) => {
+    test("the panel shows the house: rooms by power with their shares, then the shared power", async ({ page }) => {
         await setupElectricity(page);
         await select(page, "electricity");
         await expect(panelTitle(page)).toHaveText("Celý dům");
@@ -1095,50 +1105,60 @@ test.describe("Scalable House Plan - electricity view", () => {
         expect(await rooms.evaluateAll((rows) => rows.map((row) => (row as HTMLElement).dataset.roomIndex))).toEqual(["2", "0"]);
         await expect(rooms.first()).toContainText("700 W");
         await expect(rooms.first().locator("ha-icon")).toHaveJSProperty("icon", "mdi:power-plug");
-        const share = await rooms.first().evaluate((row) => row.querySelector(".gauge")!.getBoundingClientRect().width / row.getBoundingClientRect().width);
-        expect(share).toBeCloseTo(700 / 1649, 2);
+        const share = await shareLine(rooms.first());
+        expect(share).toMatchObject({ length: 72, whole: undefined });
+        expect(share.part).toBeCloseTo(700 / 1649 * 72, 1);
 
         const shared = panel(page).locator(".row.shared");
         await expect(shared).toContainText("18 W");
         await expect(shared.locator(".count")).toHaveText("1");
+        // Less than 3% is a dot
+        expect(await shareLine(shared)).toEqual({ length: 72, part: 2, whole: undefined });
 
         // Last also when it uses more than the largest room
         await push(page, { "sensor.shp_pump": power(900) });
         await idle(page);
         await expect(shared).toContainText("900 W");
         expect(await panel(page).locator(".list .row").evaluateAll((rows) => rows.map((row) => (row as HTMLElement).dataset.roomIndex ?? row.className)))
-            .toEqual(["2", "0", "row shared"]);
+            .toEqual(["2", "0", "row shared using"]);
 
-        // Without the house's reading there is no gauge
+        // Without the house's reading there is no share
         await push(page, { "sensor.shp_house": { state: "unavailable" } });
         await idle(page);
         await expect(panel(page).locator(".total")).toHaveCount(0);
         await expect(rooms).toHaveCount(2);
-        await expect(panel(page).locator(".gauge")).toHaveCount(0);
+        await expect(panel(page).locator(".share-line")).toHaveCount(0);
     });
 
-    test("an open room's title has its share of the house, while that is known", async ({ page }) => {
+    test("an open room's title has its share of the house, from 1 W and while that is known", async ({ page }) => {
         await setupElectricity(page);
         await select(page, "electricity");
         const header = panel(page).locator(".header");
         await expect(header.locator(".whole, .share-line")).toHaveCount(0);
+        await tapRoom(page, 1);
+        await expect(header.locator(".total")).toHaveText("0 W");
+        await expect(header.locator(".whole")).toHaveText("z 1.6 kW");
+        await expect(header.locator(".share-line")).toHaveCount(0);
         await tapRoom(page, 0);
         await expect(header.locator(".total")).toHaveText("≈ 139 W");
         await expect(header.locator(".whole")).toHaveText("z 1.6 kW");
-        const share = await header.locator(".share-line").evaluate((line) =>
-            line.querySelector(".share")!.getBoundingClientRect().width / line.getBoundingClientRect().width);
-        expect(share).toBeCloseTo(139 / 1649, 2);
+        const share = await shareLine(header);
+        expect(share.length).toBe(72);
+        expect(share.part).toBeCloseTo(139 / 1649 * 72, 1);
         expect((await header.boundingBox())!.height).toBe(60);
 
         await push(page, { "sensor.shp_house": { state: "unavailable" } });
         await idle(page);
         await expect(header.locator(".total")).toHaveText("≈ 139 W");
-        await expect(panel(page).locator(".whole, .share-line, .gauge")).toHaveCount(0);
+        await expect(panel(page).locator(".whole, .share-line")).toHaveCount(0);
     });
 
     test("a room's title is higher only for a name of more than two lines, which stays off the share line", async ({ page }) => {
         const names = ["Hall", "The children's playroom upstairs", "The children's playroom upstairs with a very long name that takes several lines"];
         await setupElectricity(page, { rooms: ROOMS.map((room, index) => ({ ...room, name: names[index] })) });
+        // Without power a room has no line
+        await push(page, { "sensor.shp_breaker": power(20) });
+        await idle(page);
         await select(page, "electricity");
         for (const [index, name] of names.entries()) {
             await page.evaluate((index) => (window as any).__shp.el._openElectricityRoom(index), index);
@@ -1224,8 +1244,8 @@ test.describe("Scalable House Plan - electricity view", () => {
 
         test("a long name is cut, the title and the watts are whole", async ({ page }) => {
             await openHouse(page, [MODES[0], { ...MODES[1], name: "Everybody is away for a long summer holiday" }]);
-            for (const width of [1280, 390]) {
-                await page.setViewportSize({ width, height: 844 });
+            for (const width of [1280, 390] as const) {
+                await resize(page, width);
                 const isCut = (target: Locator) => target.evaluate((el) => el.scrollWidth > el.clientWidth);
                 expect(await isCut(button(page).locator("span"))).toBe(true);
                 expect(await isCut(panel(page))).toBe(false);
@@ -2289,24 +2309,34 @@ test.describe("Scalable House Plan - electricity view", () => {
             await expect(way(page).locator(".between-boxes")).toHaveCount(1);
         });
 
-        test("boxes and breakers show the open room's part of the whole, on a grey bar of the whole", async ({ page }) => {
+        test("boxes and breakers show the open room's part of the whole, on a grey line of the whole", async ({ page }) => {
             await openRoom(page);
             const powerOf = (target: Locator) => target.locator(".value, .whole").allTextContents();
             const [lights, main, sub] = [row(page, "lights"), boxRow(page, "tree", "main"), boxRow(page, "tree", "sub")];
             expect([await powerOf(lights), await powerOf(main), await powerOf(sub)]).toEqual([["27 W", "z 40 W"], ["27 W", "z 40 W"], ["30 W"]]);
             // What counts in no single room is grey
             await expect(panel(page).locator(".other-things")).toHaveClass(/off/);
-            await expect(panel(page).locator(".other-things .gauge")).toHaveClass(/neutral/);
+            await expect(panel(page).locator(".other-things .share")).toHaveClass(/neutral/);
             await expect(panel(page).locator(".item:has(> .other-things) > .line.branch")).toHaveClass(/more/);
+
+            await push(page, { "sensor.shp_house": power(-400) });
+            await idle(page);
+            for (const target of [lights, main]) {
+                const share = await shareLine(target);
+                expect(share.part).toBeCloseTo(27 / 400 * 72, 1);
+                expect(share.whole).toBeCloseTo(40 / 400 * 72, 1);
+                // As grey as "of 40 W", and the yellow of little power
+                await expect(target.locator(".share.neutral")).toHaveCSS("background-color", await target.locator(".whole").evaluate((el) => getComputedStyle(el).color));
+                await expect(target.locator(".share:not(.neutral)")).toHaveCSS("background-color", "rgb(255, 200, 61)");
+            }
 
             await push(page, { "sensor.shp_lamp": power(0) });
             await idle(page);
-            for (const [target, bar] of [[lights, ".gauge"], [main, ".share"]] as const) {
+            for (const target of [lights, main]) {
                 expect(await powerOf(target)).toEqual(["0 W", "z 40 W"]);
-                await expect(target.locator(bar)).toHaveCount(1);
-                await expect(target.locator(bar)).toHaveClass(/neutral/);
-                const share = await target.locator(bar).evaluate((el) => el.getBoundingClientRect().width / el.parentElement!.getBoundingClientRect().width);
-                expect(share).toBeCloseTo(40 / 1649, 2);
+                const share = await shareLine(target);
+                expect(share).toMatchObject({ length: 72, part: undefined });
+                expect(share.whole).toBeCloseTo(40 / 400 * 72, 1);
             }
 
             // The house has the whole boxes
@@ -2434,6 +2464,91 @@ test.describe("Scalable House Plan - electricity view", () => {
             const heading = (await boxRow(page, "tree", "main").boundingBox())!;
             expect(lights.y).toBe(heading.y + heading.height + 10);
         });
+
+        test("the share line is under the watts, as long in every row, and a tap on it selects the row", async ({ page }) => {
+            await openPlan(page);
+            /** From the line to the bottom of its row. */
+            const expectLine = async (target: Locator, distance: number, value = ".value") => {
+                const [row, line, watts] = await Promise.all([target, target.locator(".share-line"), target.locator(value)].map(async (part) => (await part.boundingBox())!));
+                expect([line.width, line.height]).toEqual([72, 2]);
+                expect(line.x + line.width).toBeCloseTo(watts.x + watts.width, 1);
+                expect(row.y + row.height - line.y - line.height).toBeCloseTo(distance, 1);
+            };
+            for (const width of [1280, 390] as const) {
+                await resize(page, width);
+                await expectLine(panel(page).locator(".row.room").first(), 1);
+                await expectLine(boxRow(page, "boxes", "main"), 3);
+                await tapRoom(page, 0);
+                await expectLine(panel(page).locator(".header"), 0, ".total");
+                await expectLine(boxRow(page, "tree", "main"), 3);
+                expect((await boxRow(page, "tree", "main").boundingBox())!.height).toBe(43);
+                await expectLine(row(page, "lights"), 1);
+                await expectLine(row(page, "lamp"), 1);
+                await expect(row(page, "gate").locator(".share-line")).toHaveCount(0);
+
+                // By coordinates, as the row's button covers it
+                const line = (await row(page, "lamp").locator(".share-line").boundingBox())!;
+                await page.mouse.click(line.x + 5, line.y + 1);
+                await settle(page);
+                await expectSelected(page, row(page, "lamp"));
+                await tap(page, row(page, "lamp"));
+                await tap(page, panel(page).locator(".close"));
+            }
+        });
+
+        for (const [theme, { primary, secondary, card, green, red }] of Object.entries({
+            dark: { primary: "#e1e1e1", secondary: "#9b9b9b", card: "#1c1c1c", green: "#7ec482", red: "#ec8375" },
+            light: { primary: "#212121", secondary: "#727272", card: "#ffffff", green: "#317735", red: "#c65d4f" },
+        })) {
+            test(`the icon is orange or grey for on or off, the watts and the line are green for power in use, ${theme} theme`, async ({ page }) => {
+                await openRoom(page);
+                await page.locator("scalable-house-plan").first().evaluate((el: HTMLElement, colors) => {
+                    for (const [name, color] of Object.entries(colors)) el.style.setProperty(name, color);
+                }, { "--primary-text-color": primary, "--secondary-text-color": secondary, "--card-background-color": card });
+                const orange = "#ffc107";
+
+                /** As it is drawn, whatever the format of the computed colour. */
+                const colorOf = (target: Locator, property = "color") => target.evaluate((el, property) => {
+                    const context = document.createElement("canvas").getContext("2d")!;
+                    context.fillStyle = getComputedStyle(el).getPropertyValue(property);
+                    context.fillRect(0, 0, 1, 1);
+                    return "#" + [...context.getImageData(0, 0, 1, 1).data.slice(0, 3)].map((part) => part.toString(16).padStart(2, "0")).join("");
+                }, property);
+                const looks = async (id: string) => [
+                    await colorOf(row(page, id).locator(".detail > :first-child")), await colorOf(row(page, id).locator(".name")), await colorOf(row(page, id).locator(".value")),
+                ];
+                const countLooks = async (target: Locator) => [await colorOf(target.locator(".count")), await colorOf(target.locator(".count"), "background-color")];
+
+                // Second is on without power, the lamp is off and still draws some, the gate is closed
+                await push(page, { "sensor.shp_second": power(0), "light.shp_lamp": { state: "off" }, "sensor.shp_lamp": power(5) });
+                await idle(page);
+                expect(await looks("lights")).toEqual([orange, primary, green]);
+                expect(await looks("first")).toEqual([orange, primary, green]);
+                expect(await looks("second")).toEqual([orange, primary, primary]);
+                expect(await looks("gate")).toEqual([secondary, primary, primary]);
+                expect(await looks("lamp")).toEqual([secondary, primary, green]);
+                await expect(row(page, "lamp").locator(".share-line")).toHaveCount(1);
+                expect(await colorOf(panel(page).locator(".item:has(> .row[data-device-id=first]) > .line.branch"), "border-top-color")).toBe(green);
+                expect(await colorOf(boxRow(page, "tree", "main").locator(".value"))).toBe(green);
+                expect(await countLooks(row(page, "lights"))).toEqual(["#1c1c1c", orange]);
+
+                // On the plan as in the row, with a grey for the marker's dark background
+                await tap(page, row(page, "second"));
+                expect(await colorOf(icon(page).locator(":scope > *"))).toBe(orange);
+                await tap(page, row(page, "lamp"));
+                expect(await colorOf(icon(page).locator(":scope > *"))).toBe("#b0bec5");
+                expect(await countLooks(boxRow(page, "tree", "main"))).toEqual(["#1c1c1c", "#4fc3f7"]);
+                await tap(page, row(page, "lamp"));
+
+                await push(page, { "sensor.shp_lamp": power(0), "switch.shp_sockets": { state: "off" } });
+                await idle(page);
+                expect(await looks("lamp")).toEqual([secondary, secondary, secondary]);
+                expect(await looks("sockets")).toEqual([secondary, secondary, red]);
+                expect(await looks("first")).toEqual([secondary, secondary, red]);
+                expect(await countLooks(row(page, "sockets"))).toEqual([card, secondary]);
+                await expect(row(page, "sockets").locator(".share-line")).toHaveCount(0);
+            });
+        }
 
         test("the lines to the rows have the look of their state, the way to the selected one is blue", async ({ page }) => {
             await openRoom(page);

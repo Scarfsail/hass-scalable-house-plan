@@ -6,23 +6,10 @@ import type { ElectricityDevice } from "../utils/helman";
 
 export const BOX_ICON = "mdi:dip-switch";
 
-/** The colours of a device's state, for its icon in a row and on the plan. */
+/** The colour of an icon in a row and on the plan: orange is on, as in Home Assistant, everything else is grey. */
 export const toneStyles = css`
-    .using {
+    .on {
         --tone-color: #ffc107;
-    }
-
-    .idle {
-        --tone-color: var(--primary-text-color);
-    }
-
-    .off {
-        --tone-color: var(--secondary-text-color);
-    }
-
-    /* Not the red of the gauge */
-    .no_power {
-        --tone-color: #ef6c5a;
     }
 
     ha-icon,
@@ -35,6 +22,11 @@ export const toneStyles = css`
 
 /** Rows of the electricity panel. */
 export const electricityStyles = [toneStyles, css`
+    /* Power in use: the watts and the line to the row. Darker in the light theme, to be read on white. */
+    :host {
+        --using-color: color-mix(in srgb, #3cb043 60%, var(--primary-text-color));
+    }
+
     button {
         padding: 0;
         border: none;
@@ -53,34 +45,30 @@ export const electricityStyles = [toneStyles, css`
         width: 100%;
         min-height: 34px;
         box-sizing: border-box;
-        padding: 1px 8px;
+        /* The share line is at the bottom */
+        padding: 0 8px 2px;
         border-radius: 6px;
         text-align: start;
         --mdc-icon-size: 22px;
     }
 
-    .gauge {
-        position: absolute;
-        inset: 0 auto 0 0;
-        z-index: -1;
-        border-radius: 6px;
-        opacity: 0.35;
-    }
-
-    /* At the bottom of a box's heading and of the open room's title */
+    /* Under the watts, clear of the outline of a selected row. As long in every row, so that they compare; takes no tap from the row. */
     .share-line {
         position: absolute;
-        inset: auto 0 0;
-        height: 3px;
+        right: 8px;
+        bottom: 1px;
+        width: 72px;
+        height: 2px;
+        pointer-events: none;
         background: color-mix(in srgb, var(--primary-text-color) 20%, transparent);
     }
 
     .share {
         position: absolute;
         inset: 0 auto 0 0;
+        min-width: 2px;
     }
 
-    .gauge.neutral,
     .share.neutral {
         background: var(--secondary-text-color);
     }
@@ -111,8 +99,7 @@ export const electricityStyles = [toneStyles, css`
     }
 
     /* White can't be read on these */
-    .using .count,
-    .no_power .count,
+    .on .count,
     .box.on-way .count {
         color: #1c1c1c;
     }
@@ -155,13 +142,17 @@ export const electricityStyles = [toneStyles, css`
         line-height: 14px;
     }
 
+    .using .value {
+        color: var(--using-color);
+    }
+
     .off .name,
     .no_power .name,
     .off .value {
         color: var(--secondary-text-color);
     }
 
-    /* Darker in the light theme, to be read on white */
+    /* Not the red of the share line */
     .no_power .value {
         color: color-mix(in srgb, #ef6c5a 80%, var(--primary-text-color));
     }
@@ -180,23 +171,15 @@ export function renderCount(count: number) {
     return count > 0 ? html`<span class="count" aria-hidden="true">${count}</span>` : nothing;
 }
 
-/** Behind a row: its part of the house's power, over the `whole` it is a part of. */
-export function renderGauge(power: PowerTotal | null, house: PowerTotal | undefined, limits: number[], whole: PowerTotal | null = null) {
-    return renderShares("gauge", power, whole, house, limits);
-}
-
-/** The same as a line, on a track as long as the house's power; none while that is not known. */
+/** The share of the house's power, on a track as long as all of it: the whole in grey, and over it the part in the colour of its power. None without a share. */
 export function renderShareLine(part: PowerTotal | null, whole: PowerTotal | null, house: PowerTotal | undefined, limits: number[]) {
-    return house && house.power > 0 ? html`<span class="share-line">${renderShares("share", part, whole, house, limits)}</span>` : nothing;
-}
-
-/** The whole in grey, and over it the part in the colour of its power. */
-function renderShares(className: string, part: PowerTotal | null, whole: PowerTotal | null, house: PowerTotal | undefined, limits: number[]) {
     const [partShare, wholeShare] = [getHouseShare(part, house), getHouseShare(whole, house)];
-    return html`
-        ${wholeShare === undefined ? nothing : html`<span class="${className} neutral" style="width: ${wholeShare * 100}%"></span>`}
-        ${partShare === undefined ? nothing
-            : html`<span class=${className} style="width: ${partShare * 100}%; background: ${getPowerColor(part!.power, limits)}"></span>`}
+    return partShare === undefined && wholeShare === undefined ? nothing : html`
+        <span class="share-line">
+            ${wholeShare === undefined ? nothing : html`<span class="share neutral" style="width: ${wholeShare * 100}%"></span>`}
+            ${partShare === undefined ? nothing
+                : html`<span class="share" style="width: ${partShare * 100}%; background: ${getPowerColor(part!.power, limits)}"></span>`}
+        </span>
     `;
 }
 

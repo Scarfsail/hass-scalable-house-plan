@@ -8,6 +8,7 @@ import {
     getSelectionAbove,
     getShownWhole,
     getWayIds,
+    USING_FROM_W,
     type BoxReading,
     type DeviceNode,
     type DeviceNote,
@@ -18,7 +19,7 @@ import {
     type TreeSection,
 } from "../utils/electricity";
 import type { ElectricityDevice } from "../utils/helman";
-import { BOX_ICON, electricityStyles, getStatusText, renderCount, renderDeviceIcon, renderGauge, renderPower, renderShareLine } from "./electricity-ui";
+import { BOX_ICON, electricityStyles, getStatusText, renderCount, renderDeviceIcon, renderPower, renderShareLine } from "./electricity-ui";
 
 /** Looks of the lines to the rows, the strongest first: the way to the selected row, the row's tone, the row that unfolds more. */
 const LINE_LOOKS = ["way", "using", "idle", "no_power", "off", "more"] as const;
@@ -81,6 +82,10 @@ export class ElectricityTreeElement extends LitElement {
             background: color-mix(in srgb, var(--primary-text-color) 8%, transparent);
         }
 
+        .heading .share-line {
+            bottom: 3px;
+        }
+
         .heading .backed-up {
             color: #66bb6a;
             --mdc-icon-size: 16px;
@@ -117,7 +122,7 @@ export class ElectricityTreeElement extends LitElement {
         }
 
         .line.using {
-            --line: 3px solid #ffc107;
+            --line: 3px solid var(--using-color);
             --half: 1.5px;
         }
 
@@ -183,19 +188,19 @@ export class ElectricityTreeElement extends LitElement {
             height: 30px;
             margin: 0 -4px;
             border-radius: 50%;
-            background: color-mix(in srgb, var(--tone-color) 20%, transparent);
+            background: color-mix(in srgb, var(--tone-color, var(--secondary-text-color)) 20%, transparent);
         }
 
         .detail::after {
             content: "";
             position: absolute;
-            inset: -2px -8px -2px -4px;
+            inset: -1px -8px -3px -4px;
         }
 
         /* A touch screen would keep it after a tap */
         @media (hover: hover) {
             .detail:hover {
-                background: color-mix(in srgb, var(--tone-color) 38%, transparent);
+                background: color-mix(in srgb, var(--tone-color, var(--secondary-text-color)) 38%, transparent);
             }
         }
 
@@ -279,7 +284,7 @@ export class ElectricityTreeElement extends LitElement {
         const note = isUnreachable ? this._localize("electricity.box_unreachable")
             : fedBy ? this._localize("electricity.fed_by_box").replace("{box}", () => fedBy.box.displayName) : undefined;
         return html`
-            <div class="row box heading ${isOnWay ? "on-way" : ""} ${isSelected ? "selected" : ""}" data-box-id=${box.id}>
+            <div class="row box heading ${power && power.power >= USING_FROM_W ? "using" : ""} ${isOnWay ? "on-way" : ""} ${isSelected ? "selected" : ""}" data-box-id=${box.id}>
                 <button class="select" aria-pressed=${isSelected} @click=${() => this._select("box", box.id, isSelected)}>
                     <span class="icon"><ha-icon icon=${BOX_ICON} title=${this._localize("electricity.box")}></ha-icon>${renderCount(count)}</span>
                     <span class="text">
@@ -295,7 +300,7 @@ export class ElectricityTreeElement extends LitElement {
     }
 
     private _renderNode(node: DeviceNode, lines: TemplateResult | typeof nothing = nothing): TemplateResult {
-        const { device, status, whole, notes, count } = node;
+        const { device, status, isOn, whole, notes, count } = node;
         const isSelected = this._isSelected("device", device.id);
         const under = this._getRowsUnder(node);
         const detailsText = this._localize("electricity.details");
@@ -303,10 +308,9 @@ export class ElectricityTreeElement extends LitElement {
             <div class="item ${device.isBreaker ? "breaker" : ""}">
                 ${lines}
                 <div
-                    class="row device ${status.tone} ${this._wayIds.has(device.id) ? "on-way" : ""} ${isSelected ? "selected" : ""}"
+                    class="row device ${status.tone} ${isOn ? "on" : ""} ${this._wayIds.has(device.id) ? "on-way" : ""} ${isSelected ? "selected" : ""}"
                     data-device-id=${device.id}
                 >
-                    ${renderGauge(status.power, this.electricity.house, this.limits, whole)}
                     <button class="detail" title=${detailsText} aria-label="${detailsText}: ${device.name}" @click=${() => this._openDetails(device, isSelected)}>
                         ${renderDeviceIcon(this.hass, device)}
                         ${renderCount(count)}
@@ -318,6 +322,7 @@ export class ElectricityTreeElement extends LitElement {
                         </span>
                     </button>
                     ${renderPower(getStatusText(status, this._localize), whole, this._localize)}
+                    ${renderShareLine(status.power, whole ?? null, this.electricity.house, this.limits)}
                 </div>
                 ${under.length > 0 ? html`<div class="under">${under.map(({ look, render }, index) => render(html`
                     <span class="line down ${getStrongestLook(under.slice(index))}"></span>
@@ -352,14 +357,14 @@ export class ElectricityTreeElement extends LitElement {
         return html`
             <div class="item">
                 ${lines}
-                <div class="row other-things ${isCountedHere ? "using" : "off"}">
-                    ${isCountedHere ? renderGauge(power, this.electricity.house, this.limits) : renderGauge(null, this.electricity.house, this.limits, power)}
+                <div class="row other-things ${isCountedHere ? "using on" : "off"}">
                     <ha-icon icon="mdi:power-plug"></ha-icon>
                     <span class="text">
                         <span class="name">${this._localize("electricity.other_things")}</span>
                         ${note ? html`<span class="note">${note}</span>` : nothing}
                     </span>
                     <span class="value">${formatPower(power)}</span>
+                    ${renderShareLine(isCountedHere ? power : null, power, this.electricity.house, this.limits)}
                 </div>
             </div>
         `;

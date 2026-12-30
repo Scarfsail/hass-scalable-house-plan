@@ -69,6 +69,7 @@ function compute(devices: ElectricityDevice[], values: Parameters<typeof statesO
     return {
         ...model,
         state: (id: string): DeviceState => model.devices.find((reading) => reading.device.id === id)!.state,
+        isOn: (id: string): boolean => model.devices.find((reading) => reading.device.id === id)!.isOn,
         power: (index = 0) => model.rooms[index]!.total.power,
     };
 }
@@ -76,29 +77,34 @@ function compute(devices: ElectricityDevice[], values: Parameters<typeof statesO
 test.describe("device states", () => {
     const plug: Overrides = { switchEntityId: "switch.x" };
     const cover: Overrides = { coverEntityId: "cover.x" };
-    const rows: [string, ElectricityDevice, Parameters<typeof statesOf>[0], DeviceState][] = [
-        ["an unavailable control", device("x", plug), { "switch.x": "unavailable", "sensor.x": 20 }, "unreachable"],
-        ["an unknown control", device("x", plug), { "switch.x": "unknown", "sensor.x": 20 }, "unreachable"],
-        ["a control missing in Home Assistant", device("x", plug), { "sensor.x": 20 }, "unreachable"],
-        ["an unavailable power sensor without a control", device("x"), { "sensor.x": "unavailable" }, "unreachable"],
-        ["an unavailable power sensor of a device that is on", device("x", plug), { "switch.x": "on", "sensor.x": "unavailable" }, "unknown"],
-        ["a breaker that is off with an old reading", breaker("x"), { "switch.x": "off", "sensor.x": 90 }, "cut"],
-        ["at least 1 W", device("x"), { "sensor.x": 1 }, "using"],
-        ["a charger that is off and draws 5 W", device("x", plug), { "switch.x": "off", "sensor.x": 5 }, "using"],
-        ["off without power", device("x", plug), { "switch.x": "off", "sensor.x": 0 }, "off"],
-        ["off without a power sensor", device("x", { ...plug, powerEntityId: null }), { "switch.x": "off" }, "off"],
-        ["less than 1 W", device("x", plug), { "switch.x": "on", "sensor.x": 0.9 }, "idle"],
-        ["another state than off, such as a climate's", device("x", plug), { "switch.x": "cool", "sensor.x": 0 }, "idle"],
-        ["a breaker that is on and has no power sensor", breaker("x", { powerEntityId: null }), { "switch.x": "on" }, "unknown"],
-        ["a breaker with only an energy meter", breaker("x", { powerEntityId: null, switchEntityId: null }), {}, "unknown"],
-        ["an open cover without a power sensor", device("x", { ...cover, powerEntityId: null }), { "cover.x": "open" }, "unknown"],
-        ["an open cover that stands still", device("x", cover), { "cover.x": "open", "sensor.x": 0 }, "idle"],
-        ["an unavailable cover", device("x", cover), { "cover.x": "unavailable", "sensor.x": 0 }, "unreachable"],
-        ["the switch before the cover", device("x", { ...plug, ...cover }), { "switch.x": "off", "cover.x": "unavailable" }, "off"],
+    // The last one is whether it is on
+    const rows: [string, ElectricityDevice, Parameters<typeof statesOf>[0], DeviceState, boolean][] = [
+        ["an unavailable control", device("x", plug), { "switch.x": "unavailable", "sensor.x": 20 }, "unreachable", false],
+        ["an unknown control", device("x", plug), { "switch.x": "unknown", "sensor.x": 20 }, "unreachable", false],
+        ["a control missing in Home Assistant", device("x", plug), { "sensor.x": 20 }, "unreachable", false],
+        ["an unavailable power sensor without a control", device("x"), { "sensor.x": "unavailable" }, "unreachable", false],
+        ["an unavailable power sensor of a device that is on", device("x", plug), { "switch.x": "on", "sensor.x": "unavailable" }, "unknown", true],
+        ["a breaker that is off with an old reading", breaker("x"), { "switch.x": "off", "sensor.x": 90 }, "cut", false],
+        ["at least 1 W", device("x"), { "sensor.x": 1 }, "using", true],
+        ["a charger that is off and draws 5 W", device("x", plug), { "switch.x": "off", "sensor.x": 5 }, "using", false],
+        ["off without power", device("x", plug), { "switch.x": "off", "sensor.x": 0 }, "off", false],
+        ["off without a power sensor", device("x", { ...plug, powerEntityId: null }), { "switch.x": "off" }, "off", false],
+        ["less than 1 W", device("x", plug), { "switch.x": "on", "sensor.x": 0.9 }, "idle", true],
+        ["less than 1 W without a switch", device("x"), { "sensor.x": 0 }, "idle", true],
+        ["another state than off, such as a climate's", device("x", plug), { "switch.x": "cool", "sensor.x": 0 }, "idle", true],
+        ["a breaker that is on and has no power sensor", breaker("x", { powerEntityId: null }), { "switch.x": "on" }, "unknown", true],
+        ["a breaker with only an energy meter", breaker("x", { powerEntityId: null, switchEntityId: null }), {}, "unknown", false],
+        ["no reading of its own, over a device that uses power", device("x", { powerEntityId: null, children: [device("tv")] }), { "sensor.tv": 90 }, "unknown", true],
+        ["an open cover without a power sensor", device("x", { ...cover, powerEntityId: null }), { "cover.x": "open" }, "unknown", true],
+        ["an open cover that stands still", device("x", cover), { "cover.x": "open", "sensor.x": 0 }, "idle", true],
+        ["a closed cover", device("x", cover), { "cover.x": "closed", "sensor.x": 0 }, "idle", false],
+        ["an unavailable cover", device("x", cover), { "cover.x": "unavailable", "sensor.x": 0 }, "unreachable", false],
+        ["the switch before the cover", device("x", { ...plug, ...cover }), { "switch.x": "off", "cover.x": "unavailable" }, "off", false],
     ];
-    for (const [name, tested, values, expected] of rows) {
-        test(`${name}: ${expected}`, () => {
-            expect(compute([tested], values).state("x")).toBe(expected);
+    for (const [name, tested, values, expected, isOn] of rows) {
+        test(`${name}: ${expected}, ${isOn ? "on" : "not on"}`, () => {
+            const model = compute([tested], values);
+            expect([model.state("x"), model.isOn("x")]).toEqual([expected, isOn]);
         });
     }
 
@@ -113,6 +119,8 @@ test.describe("device states", () => {
 
         const plugOff = compute(devices, { ...values, "switch.breaker": "on", "switch.plug": "off" });
         expect(["breaker", "plug", "lamp"].map(plugOff.state)).toEqual(["idle", "cut", "no_power"]);
+        const lampOn = compute(devices, { ...values, "switch.breaker": "on", "switch.plug": "off", "light.lamp": "on" });
+        expect(["breaker", "plug", "lamp"].map(lampOn.isOn)).toEqual([true, false, false]);
 
         const allOn = compute(devices, { ...values, "switch.breaker": "on", "switch.plug": "on" });
         expect(["breaker", "plug", "lamp"].map(allOn.state)).toEqual(["idle", "idle", "unreachable"]);
@@ -329,7 +337,7 @@ test.describe("a room's tree", () => {
                 boxes: result.boxes.map(({ point }) => placeName(point)),
                 /** From, to and the level of the power, "-" for a still line. */
                 lines: result.lines.map(({ from, to, level }) => `${placeName(from)} > ${placeName(to)}: ${level ?? "-"}`),
-                icon: result.icon && [result.icon.device.id, placeName(result.icon.point)],
+                icon: result.icon && [result.icon.device.id, placeName(result.icon.point), result.icon.isOn ? "on" : "off"],
             };
         };
         /** What is muted beside the open room, and which lines are between boxes. */
@@ -428,6 +436,11 @@ test.describe("a room's tree", () => {
                 expect(node.whole).toEqual(whole);
             });
         }
+
+        test("a breaker is on also when its part here is 0 W", () => {
+            const [node] = open([breaker("x", { areaIds: ["a", "b"], children: [lamp] })], { "switch.x": "on", "sensor.x": 64 }).tree.sections[0].nodes;
+            expect([node.status, node.isOn]).toEqual([idle, true]);
+        });
 
         test("no power, under a breaker that is off", () => {
             const { tree } = open([breaker("x", { children: [device("tv"), breaker("y")] })], { "switch.x": "off", "sensor.tv": "unavailable", "switch.y": "on" });
@@ -601,24 +614,25 @@ test.describe("a room's tree", () => {
         const placed = (entity: string, plan: object = { left: 30, top: 60 }) => ({ entity, plan });
 
         test("leads to its element, also from another room and from a box in the same room", () => {
-            const lamp = (areaId: string) => [inBox("main", breaker("x", { areaIds: ["a", "b"], children: [device("lamp", { areaIds: [areaId] })] }))];
-            const values = { "switch.x": "on", "sensor.x": 20, "sensor.lamp": 12 };
+            const lamp = (areaId: string) => [inBox("main", breaker("x", { areaIds: ["a", "b"], children: [device("lamp", { areaIds: [areaId], switchEntityId: "light.lamp" })] }))];
+            // Off, but still drawing power
+            const values = { "switch.x": "on", "sensor.x": 20, "sensor.lamp": 12, "light.lamp": "off" };
             expect(open(lamp("a"), values, { boxes, entities: [placed("sensor.lamp")] }).highlight("device", "lamp"))
-                .toEqual({ rooms: ["a"], boxes: ["b"], lines: ["b > 50,180: 0"], icon: ["lamp", "50,180"] });
+                .toEqual({ rooms: ["a"], boxes: ["b"], lines: ["b > 50,180: 0"], icon: ["lamp", "50,180", "off"] });
             expect(open(lamp("b"), values, { boxes, areaId: "b", entities: [placed("sensor.lamp")] }).highlight("device", "lamp"))
-                .toEqual({ rooms: ["b"], boxes: ["b"], lines: ["b > 1050,180: 0"], icon: ["lamp", "1050,180"] });
+                .toEqual({ rooms: ["b"], boxes: ["b"], lines: ["b > 1050,180: 0"], icon: ["lamp", "1050,180", "off"] });
             // Without an element it is where the room's label is, also when the box is there
             expect(open(lamp("a"), values, { boxes }).highlight("device", "lamp"))
-                .toEqual({ rooms: ["a"], boxes: ["b"], lines: ["b > a: 0"], icon: ["lamp", "a"] });
+                .toEqual({ rooms: ["a"], boxes: ["b"], lines: ["b > a: 0"], icon: ["lamp", "a", "off"] });
             expect(open(lamp("b"), values, { boxes }).highlight("device", "lamp"))
-                .toEqual({ rooms: ["b"], boxes: ["b"], lines: ["b > b: 0"], icon: ["lamp", "b"] });
+                .toEqual({ rooms: ["b"], boxes: ["b"], lines: ["b > b: 0"], icon: ["lamp", "b", "off"] });
         });
 
         test("only a line between two boxes is one, also where the device is in the place of a box", () => {
             const chain = [box("main", { areaId: "a" }), box("sub", { areaId: "b", fedBy: "main" }), box("last", { areaId: "a", fedBy: "sub" })];
             const { highlight, looks } = open(["sub", "last"].map((id) => inBox(id, breaker(`in_${id}`, { areaIds: ["b"] }))),
                 { "switch.in_sub": "on", "sensor.in_sub": 60 }, { boxes: chain, areaId: "b" });
-            expect(highlight("device", "in_sub")).toEqual({ rooms: ["b"], boxes: ["a", "b"], lines: ["a > b: 1", "b > b: 1"], icon: ["in_sub", "b"] });
+            expect(highlight("device", "in_sub")).toEqual({ rooms: ["b"], boxes: ["a", "b"], lines: ["a > b: 1", "b > b: 1"], icon: ["in_sub", "b", "on"] });
             expect(looks("device", "in_sub").betweenBoxes).toEqual(["a > b"]);
             // From a box in the first one's room it has a line of its own beside the one between the boxes
             expect(highlight("device", "in_last")!.lines).toEqual(["a > b: -", "b > a: -", "a > b: -"]);
@@ -675,11 +689,11 @@ test.describe("a room's tree", () => {
         });
 
         test("a device that Helman doesn't know has only its place in the open room", () => {
-            const { highlight } = open([], { "light.x": "on", "light.y": "on" }, { boxes, entities: [
+            const { highlight } = open([], { "light.x": "on", "light.y": "off" }, { boxes, entities: [
                 placed("light.x"), { entity: "", plan: { element: { type: "custom:group-shp", children: [placed("light.y")] } } },
             ] });
-            expect(highlight("device", "light.x")).toEqual({ rooms: ["a"], boxes: [], lines: [], icon: ["light.x", "50,180"] });
-            expect(highlight("device", "light.y")!.icon).toEqual(["light.y", "a"]);
+            expect(highlight("device", "light.x")).toEqual({ rooms: ["a"], boxes: [], lines: [], icon: ["light.x", "50,180", "on"] });
+            expect(highlight("device", "light.y")!.icon).toEqual(["light.y", "a", "off"]);
         });
 
         test("a device or a box that is gone has none", () => {

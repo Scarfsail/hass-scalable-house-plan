@@ -14,6 +14,7 @@ import {
     getRoomCount,
     getRoomsByPower,
     getShownWhole,
+    USING_FROM_W,
     type BoxReading,
     type ElectricityList,
     type ElectricityModel,
@@ -22,7 +23,7 @@ import {
     type RoomTree,
     type TreeSection,
 } from "../utils/electricity";
-import { electricityStyles, renderCount, renderGauge, renderPower, renderShareLine } from "./electricity-ui";
+import { electricityStyles, renderCount, renderPower, renderShareLine } from "./electricity-ui";
 import "./electricity-tree-shp";
 
 /** Beside the plan: the house's rooms by power and its distribution boxes, or the devices of one room or those shared between rooms. */
@@ -55,9 +56,9 @@ export class ElectricityPanel extends LitElement {
             background: var(--card-background-color);
         }
 
-        /* Over the whole panel */
         .header .share-line {
-            inset-inline: -10px;
+            right: 6px;
+            bottom: 0;
         }
 
         .room-name {
@@ -209,26 +210,26 @@ export class ElectricityPanel extends LitElement {
                     const { total, largest } = rooms[index]!;
                     const room = this.config.rooms[index];
                     return html`
-                        <button class="row room using" data-room-index=${index} @click=${() => this.onOpenRoom(index)}>
-                            ${renderGauge(total, this.electricity.house, this.limits)}
+                        <button class="row room using on" data-room-index=${index} @click=${() => this.onOpenRoom(index)}>
                             <span class="icon">
                                 <ha-icon icon=${largest?.device.icon ?? DEFAULT_DEVICE_ICON}></ha-icon>
                                 ${renderCount(getRoomCount(this.electricity, this.hass, room, this.config.element_defaults))}
                             </span>
                             <span class="text">${getRoomName(this.hass, room)}</span>
                             <span class="value">${formatPower(total)}</span>
+                            ${renderShareLine(total, null, this.electricity.house, this.limits)}
                         </button>
                     `;
                 })}
                 ${shared.devices.length > 0 ? html`
-                    <button class="row shared" @click=${() => this.onOpenRoom("shared")}>
-                        ${renderGauge(shared.total, this.electricity.house, this.limits)}
+                    <button class="row shared ${shared.total.power >= USING_FROM_W ? "using" : ""}" @click=${() => this.onOpenRoom("shared")}>
                         <span class="icon">
                             <ha-icon icon="mdi:share-variant-outline"></ha-icon>
                             ${renderCount(countRows(computeSharedTree(this.electricity)))}
                         </span>
                         <span class="text">${this._localize("electricity.shared")}</span>
                         <span class="value">${formatPower(shared.total)}</span>
+                        ${renderShareLine(shared.total, null, this.electricity.house, this.limits)}
                     </button>
                 ` : nothing}
             </div>
