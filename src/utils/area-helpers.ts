@@ -101,7 +101,7 @@ export function getAlsoServesText(
 }
 
 /** Get the names of the areas in alphabetical order */
-export function getSortedAreaNames(hass: HomeAssistant, areaIds: string[]): string[] {
+function getSortedAreaNames(hass: HomeAssistant, areaIds: string[]): string[] {
     return areaIds
         .map((areaId) => getAreaName(hass, areaId) ?? areaId)
         .sort((a, b) => a.localeCompare(b));

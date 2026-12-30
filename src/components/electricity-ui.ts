@@ -85,6 +85,38 @@ export const electricityStyles = [toneStyles, css`
         background: var(--secondary-text-color);
     }
 
+    .icon {
+        position: relative;
+        flex-shrink: 0;
+    }
+
+    /* At the corner of a row's icon, within the usual height of the row; takes no tap from what is under it */
+    .count {
+        position: absolute;
+        right: calc(50% - 20px);
+        bottom: calc(50% - 16px);
+        box-sizing: border-box;
+        min-width: 15px;
+        height: 15px;
+        padding: 0 3px;
+        border-radius: 8px;
+        box-shadow: 0 0 0 1px var(--card-background-color);
+        background: var(--tone-color, var(--secondary-text-color));
+        color: var(--card-background-color);
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 15px;
+        text-align: center;
+        pointer-events: none;
+    }
+
+    /* White can't be read on these */
+    .using .count,
+    .no_power .count,
+    .box.on-way .count {
+        color: #1c1c1c;
+    }
+
     .text {
         flex: 1;
         min-width: 0;
@@ -141,6 +173,11 @@ export function renderDeviceIcon(hass: HomeAssistant, device: ElectricityDevice)
     return !device.icon && control
         ? html`<ha-state-icon .hass=${hass} .stateObj=${control}></ha-state-icon>`
         : html`<ha-icon icon=${device.icon ?? DEFAULT_DEVICE_ICON}></ha-icon>`;
+}
+
+/** How many rows are directly under this one, on its icon; none for 0. */
+export function renderCount(count: number) {
+    return count > 0 ? html`<span class="count" aria-hidden="true">${count}</span>` : nothing;
 }
 
 /** Behind a row: its part of the house's power, over the `whole` it is a part of. */

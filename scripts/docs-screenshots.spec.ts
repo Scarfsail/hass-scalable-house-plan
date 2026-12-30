@@ -465,6 +465,15 @@ test("what a distribution box powers", async ({ page }) => {
     await shoot("electricity-boxes", card(page));
 });
 
+test("a breaker opened in its distribution box", async ({ page }) => {
+    await openElectricityView(page);
+    for (const row of [".box[data-box-id=utility_backed_up]", ".device[data-device-id=breaker_lights]", ".device[data-device-id=kitchen_ceiling]"]) {
+        await card(page).locator(`electricity-panel-shp .boxes ${row}`).click();
+    }
+    await settle(page);
+    await shoot("electricity-open-breaker", card(page));
+});
+
 test("phone electricity view", async ({ page }) => {
     await openElectricityView(page, PHONE);
     await selectInRoom(page, "Living room", "tv");
