@@ -10,8 +10,9 @@ import { shortenNumberAndAddPrefixUnits } from "./shortenNumberAndAddPrefixUnits
 /** Defaults of the card's `electricity_view` option. */
 const ELECTRICITY_VIEW_DEFAULTS: Required<ElectricityViewConfig> = {
     position: "bottom_right",
-    offset_x: 2,
-    offset_y: 3,
+    offset_x: "2%",
+    offset_y: "3%",
+    show_power: true,
     return_after: 2,
     limits: [50, 300, 1000],
 };
@@ -188,13 +189,21 @@ export interface PlanHighlight {
     icon?: { device: ElectricityDevice; isOn: boolean; room: number; point: Point };
 }
 
+/** An offset of the switch: a number is picture pixels, a string has %. Anything else, also a negative one, is none. */
+export function parseSwitchOffset(value: unknown): number | string | undefined {
+    const text = String(value).replace(/\s/g, "");
+    if (!/^\d*\.?\d+%?$/.test(text)) return undefined;
+    return text.endsWith("%") ? text : Number(text);
+}
+
 /** The card's `electricity_view` with the defaults of what is missing or left empty, and always three limits. */
 export function getElectricityViewOptions(config?: ElectricityViewConfig | null): Required<ElectricityViewConfig> {
     const defaults = ELECTRICITY_VIEW_DEFAULTS;
     return {
         position: config?.position ?? defaults.position,
-        offset_x: config?.offset_x ?? defaults.offset_x,
-        offset_y: config?.offset_y ?? defaults.offset_y,
+        offset_x: parseSwitchOffset(config?.offset_x) ?? defaults.offset_x,
+        offset_y: parseSwitchOffset(config?.offset_y) ?? defaults.offset_y,
+        show_power: config?.show_power ?? defaults.show_power,
         return_after: config?.return_after ?? defaults.return_after,
         limits: defaults.limits.map((limit, index) => config?.limits?.[index] ?? limit),
     };

@@ -1089,15 +1089,26 @@ test.describe("the place of an element", () => {
 });
 
 test.describe("the options", () => {
-    const defaults = { position: "bottom_right", offset_x: 2, offset_y: 3, return_after: 2, limits: [50, 300, 1000] };
+    const defaults = { position: "bottom_right", offset_x: "2%", offset_y: "3%", show_power: true, return_after: 2, limits: [50, 300, 1000] };
 
     test("an option that is missing or empty in YAML takes its default", () => {
         expect(getElectricityViewOptions()).toEqual(defaults);
         expect(getElectricityViewOptions(null)).toEqual(defaults);
-        const empty = { position: null, offset_x: null, offset_y: null, return_after: null, limits: null } as any;
+        const empty = { position: null, offset_x: null, offset_y: null, show_power: null, return_after: null, limits: null } as any;
         expect(getElectricityViewOptions(empty)).toEqual(defaults);
-        expect(getElectricityViewOptions({ position: "top_left", offset_x: 0, return_after: 0 }))
-            .toEqual({ ...defaults, position: "top_left", offset_x: 0, return_after: 0 });
+        expect(getElectricityViewOptions({ position: "top_left", offset_x: 0, show_power: false, return_after: 0 }))
+            .toEqual({ ...defaults, position: "top_left", offset_x: 0, show_power: false, return_after: 0 });
+    });
+
+    test("an offset is pixels, or percent with %; anything else takes the default", () => {
+        const offsets = (value: any) => {
+            const { offset_x, offset_y } = getElectricityViewOptions({ offset_x: value, offset_y: value });
+            return [offset_x, offset_y];
+        };
+        for (const [value, offset] of [[100, 100], ["100", 100], ["2.5", 2.5], ["2%", "2%"], ["2 %", "2%"]]) {
+            expect(offsets(value)).toEqual([offset, offset]);
+        }
+        for (const value of ["20px", "", "2.%", -5, "-5%", null]) expect(offsets(value)).toEqual(["2%", "3%"]);
     });
 
     test("there are always three limits", () => {

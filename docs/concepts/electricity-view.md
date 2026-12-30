@@ -10,11 +10,13 @@ It needs [Helman](https://github.com/Scarfsail/hass-helman) 5.134 or newer with 
 
 ## The switch
 
-Two buttons, a plan and a bolt, switch between the normal plan and the electricity view. On the plan they float in a corner with the **house's power** beside the bolt; in a room's detail they are at the right end of the header with the **room's power**. The watts are there in the normal view too.
+One button with two halves, a plan and a bolt, switches between the normal plan and the electricity view. The half of the open view is lit, and a tap anywhere on the button changes the view. On the plan it floats in a corner with the **house's power** beside the bolt; in a room's detail it is at the right end of the header with the **room's power**. The watts are there in the normal view too, and [`show_power`](#options) hides those on the plan.
 
-The bolt in a room's detail leads to the plan with that room in the panel. The plan button always returns to the normal plan, whatever is open.
+From a room's detail the switch leads to the plan with that room in the panel. From the electricity view it always returns to the normal plan, whatever is open, also from the detail of a [dashboard room](../dashboards.md) over the view.
 
 The view returns to the normal plan by itself, 2 minutes after the last touch by default, so a wall tablet doesn't stay in it. What is open in the panel closes with it. The time doesn't run while Helman's device detail is open, and with a room or the [shared power](#shared-between-rooms) open the view also waits until a Home Assistant dialog over it is closed.
+
+The electricity view adds `view=electricity` to the page's address, and the normal plan removes it. So a refresh keeps the open view, and a link such as `/my-dashboard/plan?view=electricity` opens the electricity view when the page loads. The panel then starts with the house. Switching adds no step for the browser's Back.
 
 ## What the plan shows
 
@@ -156,8 +158,9 @@ Set them in the **Electricity view** section of the [visual editor](../getting-s
 type: custom:scalable-house-plan
 electricity_view:
   position: bottom_right
-  offset_x: 2
-  offset_y: 3
+  offset_x: "2%"
+  offset_y: "3%"
+  show_power: true
   return_after: 2
   limits: [50, 300, 1000]
 ```
@@ -165,7 +168,8 @@ electricity_view:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `position` | `bottom_right` | The corner of the plan with the switch: `top_left`, `top_right`, `bottom_left` or `bottom_right`. `hidden` removes the switch, also from the rooms, and with it the whole view. |
-| `offset_x` | `2` | Distance from the side, in % of the plan's width (0 to 40). Use the offsets to keep the switch clear of something on your plan. |
-| `offset_y` | `3` | Distance from the top or bottom, in % of the plan's height (0 to 40). |
+| `offset_x` | `"2%"` | Distance from the side. As in [element positions](positioning.md#where-an-element-sits), a number is picture pixels, so it scales with the plan, and a string with `%` is a share of the plan's width. A negative or other value is ignored. Use the offsets to keep the switch clear of something on your plan. |
+| `offset_y` | `"3%"` | Distance from the top or bottom, in the same way: picture pixels, or `%` of the plan's height. |
+| `show_power` | `true` | The house's watts in the switch on the plan. The header of a room keeps the room's watts. |
 | `return_after` | `2` | Minutes after the last touch before the normal plan returns. `0` never returns. It is off while you edit the dashboard. |
 | `limits` | `[50, 300, 1000]` | The watts from which a room is yellow, orange and red. |

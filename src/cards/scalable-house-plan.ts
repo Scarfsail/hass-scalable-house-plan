@@ -104,6 +104,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     private _electricity?: ElectricityModel;  // Computed only while the electricity view is open
     private _highlight?: PlanHighlight;  // The way to `_selection` and what it powers
     private _returnTimer?: number;  // Back to the normal plan; runs only in the electricity view
+    private _urlPath?: string;  // The page on which the card has put its view in the URL
     private _detailEntry = 0;  // The `cardEntries` of the open room detail's history entry; its entities have the next one
 
     // Set by HA on cards shown in the card-editor dialog
@@ -299,7 +300,10 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         if (!this._incomingHass) {
             loadHelmanEntityIds(hass).then((ids) => this._helmanEntityIds = ids);
             loadHelmanAreas(hass).then(() => this._computeRoomEntityCaches());
-            loadHelmanElectricity(hass).then((tree) => this._electricityTree = tree);
+            loadHelmanElectricity(hass).then((tree) => {
+                this._electricityTree = tree;
+                this._syncViewWithUrl();
+            });
         }
         this._incomingHass = hass;
 
@@ -432,6 +436,14 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
 
         if (changedProperties.has('_electricityView') || changedProperties.has('_helmanEntityId')) {
             this._restartReturnTimer();
+        }
+
+        // The initial value would delete the parameter before Helman answers
+        const isViewChanged = changedProperties.get('_electricityView') !== undefined;
+        // The dashboard's edit mode has ended
+        const isPreviewLeft = changedProperties.get('preview') === true && !this.preview && !!this._electricityTree && this._electricityOptions.position !== 'hidden';
+        if (isViewChanged || isPreviewLeft) {
+            this._writeViewToUrl();
         }
     }
 
@@ -596,11 +608,13 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     /** The switch on the plan. */
     private _renderElectricityBar() {
         if (!this._electricityTree || !this._hass || this._electricityOptions.position === 'hidden') return nothing;
-        const { position, offset_x, offset_y } = this._electricityOptions;
+        const { position, offset_x, offset_y, show_power } = this._electricityOptions;
         const [vertical, horizontal] = position.split('_');
+        const toPercent = (offset: number | string, size: number) => typeof offset === 'number' ? `${offset / size * 100}%` : offset;
+        const [x, y] = [toPercent(offset_x, this.config!.image_width), toPercent(offset_y, this.config!.image_height)];
         return html`
-            <div class="electricity-bar" style="${horizontal}: ${offset_x}%; ${vertical}: ${offset_y}%">
-                ${this._renderElectricitySwitch(getHousePower(this._electricityTree, this._hass.states))}
+            <div class="electricity-bar" style="${horizontal}: ${x}; ${vertical}: ${y}">
+                ${this._renderElectricitySwitch(show_power ? getHousePower(this._electricityTree, this._hass.states) : undefined)}
             </div>
         `;
     }
@@ -630,14 +644,14 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
                 .hass=${this._hass}
                 .active=${this._electricityView}
                 .total=${total}
-                .onSelect=${this._selectElectricityView}
+                .onToggle=${this._toggleElectricityView}
             ></electricity-switch-shp>
         `;
     }
 
-    /** The plan button closes everything the card has opened, the bolt leads from a room to the same one in the panel. */
-    private _selectElectricityView = (electricity: boolean) => {
-        if (!electricity) {
+    /** The way to the normal plan closes everything the card has opened, the other one leads from a room to the same one in the panel. */
+    private _toggleElectricityView = () => {
+        if (this._electricityView) {
             this._showNormalPlan();
             return;
         }
@@ -646,17 +660,38 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         const roomIndex = this._selectedRoomIndex;
         if (roomIndex === null) return;
 
-        // The detail of a dashboard room can lie over the same room in the panel
-        if (roomIndex === this._electricityRoomIndex) {
-            this._closeRoomDetail();
-            return;
-        }
         this._leaveRoomDetail();
         if (!this._isEditMode() && window.history.state?.view === 'room-detail') {
             history.replaceState({ ...window.history.state, view: 'electricity-room' }, '', '');
         }
         this._addElectricityRoom(roomIndex);
     };
+
+    /** Opens the electricity view when the URL has it. An open view, also one from before another page was shown, goes to the URL. */
+    private _syncViewWithUrl() {
+        if (!this._electricityTree || this._electricityOptions.position === 'hidden' || this.preview || !this.isConnected) return;
+        if (new URLSearchParams(window.location.search).get('view') === 'electricity') {
+            this._electricityView = true;
+        }
+        if (this._electricityView) {
+            this._writeViewToUrl();
+        }
+    }
+
+    /** Makes the URL match the view, without a history entry; the normal plan has no parameter. */
+    private _writeViewToUrl() {
+        if (this.preview || !this.isConnected) return;
+        this._urlPath = window.location.pathname;
+        const url = new URL(window.location.href);
+        const isInUrl = url.searchParams.get('view') === 'electricity';
+        if (isInUrl === this._electricityView) return;
+        if (this._electricityView) {
+            url.searchParams.set('view', 'electricity');
+        } else {
+            url.searchParams.delete('view');
+        }
+        history.replaceState(window.history.state, '', url);
+    }
 
     private _showNormalPlan() {
         this._flushHass();
@@ -868,6 +903,11 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         if (rooms.length < this._electricityRooms.length) {
             this._electricityRooms = rooms;
         }
+
+        // An entry from before the switch has the URL of the other view; on another page the URL isn't the card's
+        if (window.location.pathname === this._urlPath) {
+            this._writeViewToUrl();
+        }
     };
 
     connectedCallback() {
@@ -883,6 +923,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         this.addEventListener('shp-door-window-detail', this._handleDoorWindowDetail);
 
         this._flushHass();
+        this._syncViewWithUrl();
         this._restartReturnTimer();
     }
 

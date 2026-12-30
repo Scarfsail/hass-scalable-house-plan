@@ -4,7 +4,7 @@ import type { HomeAssistant } from "../../types/ha";
 import { getLocalizeFunction } from "../localize";
 import { formatPower, type PowerTotal } from "../utils/electricity";
 
-/** Two buttons that switch between the normal plan and the electricity view, with the watts beside the bolt. */
+/** One button that switches between the normal plan and the electricity view; the half of the open one is lit, with the watts beside the bolt. */
 @customElement("electricity-switch-shp")
 export class ElectricitySwitch extends LitElement {
     // Static styles
@@ -12,9 +12,6 @@ export class ElectricitySwitch extends LitElement {
         :host {
             display: flex;
             flex-shrink: 0;
-            padding: 3px;
-            border-radius: 999px;
-            background: rgba(20, 20, 20, 0.85);
         }
 
         ha-icon {
@@ -23,13 +20,10 @@ export class ElectricitySwitch extends LitElement {
 
         button {
             display: flex;
-            align-items: center;
-            gap: 6px;
-            height: 36px;
-            padding: 0 12px;
+            padding: 3px;
             border: none;
             border-radius: 999px;
-            background: none;
+            background: rgba(20, 20, 20, 0.85);
             color: #e1e1e1;
             font: inherit;
             font-size: 15px;
@@ -39,13 +33,24 @@ export class ElectricitySwitch extends LitElement {
             --mdc-icon-size: 20px;
         }
 
-        button[aria-pressed="true"] {
+        .plan,
+        .electricity {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            height: 36px;
+            padding: 0 12px;
+            border-radius: 999px;
+        }
+
+        .lit {
             background: #ffc107;
             color: #1c1c1c;
         }
 
         @media (max-width: 480px) {
-            button {
+            .plan,
+            .electricity {
                 padding: 0 8px;
             }
         }
@@ -53,21 +58,24 @@ export class ElectricitySwitch extends LitElement {
 
     // Public properties
     @property({ attribute: false }) public hass!: HomeAssistant;
-    /** The electricity view is the chosen one. */
+    /** The electricity view is the open one. */
     @property({ type: Boolean }) public active = false;
     @property({ attribute: false }) public total?: PowerTotal;
-    @property({ attribute: false }) public onSelect!: (electricity: boolean) => void;
+    @property({ attribute: false }) public onToggle!: () => void;
 
     // Render method
     render() {
-        const localize = getLocalizeFunction(this.hass);
+        // The view that a tap opens
+        const label = getLocalizeFunction(this.hass)(this.active ? 'electricity.normal_plan' : 'electricity.electricity_view');
         return html`
-            <button class="plan" aria-pressed=${!this.active} title=${localize('electricity.normal_plan')} @click=${() => this.onSelect(false)}>
-                <ha-icon icon="mdi:floor-plan"></ha-icon>
-            </button>
-            <button class="electricity" aria-pressed=${this.active} title=${localize('electricity.electricity_view')} @click=${() => this.onSelect(true)}>
-                <ha-icon icon="mdi:flash"></ha-icon>
-                ${this.total ? html`<span>${formatPower(this.total)}</span>` : nothing}
+            <button title=${label} aria-label=${label} @click=${() => this.onToggle()}>
+                <span class="plan ${this.active ? '' : 'lit'}">
+                    <ha-icon icon="mdi:floor-plan"></ha-icon>
+                </span>
+                <span class="electricity ${this.active ? 'lit' : ''}">
+                    <ha-icon icon="mdi:flash"></ha-icon>
+                    ${this.total ? html`<span>${formatPower(this.total)}</span>` : nothing}
+                </span>
             </button>
         `;
     }

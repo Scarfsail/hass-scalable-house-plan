@@ -906,6 +906,7 @@ test.describe("Scalable House Plan - electricity view", () => {
     const serviceCalls = (page: Page) => page.evaluate(() => (window as any).__shp.calls.map((call: any) => call.args));
     const historyView = (page: Page) => page.evaluate(() => window.history.state?.view);
     const returnTimerRuns = (page: Page) => page.evaluate(() => (window as any).__shp.el._returnTimer !== undefined);
+    const urlQuery = (page: Page) => page.evaluate(() => window.location.search);
 
     type FakeHelman = "older" | "failing" | "empty" | "tree";
 
@@ -952,8 +953,10 @@ test.describe("Scalable House Plan - electricity view", () => {
         await settle(page);
     }
 
-    async function select(page: Page, button: "plan" | "electricity"): Promise<void> {
-        await toggle(page).locator(`.${button}`).click();
+    /** Switches to the view; a tap in the open one would leave it. */
+    async function select(page: Page, view: "plan" | "electricity"): Promise<void> {
+        if (await electricityOpen(page) === (view === "electricity")) return;
+        await toggle(page).locator(`.${view}`).click();
         await settle(page);
     }
 
@@ -1065,12 +1068,48 @@ test.describe("Scalable House Plan - electricity view", () => {
         await select(page, "electricity");
         for (const vertical of ["top", "bottom"] as const) {
             for (const horizontal of ["left", "right"] as const) {
-                await setConfig(page, { position: `${vertical}_${horizontal}`, offset_x: 10, offset_y: 20 });
-                const corner = await distances();
-                expect(corner[horizontal]).toBeCloseTo(10, 0);
-                expect(corner[vertical]).toBeCloseTo(20, 0);
+                // Percent, and pixels of the picture of 1360 × 849
+                for (const [offset_x, offset_y, x, y] of [["10%", "20%", 10, 20], [272, 84.9, 20, 10]] as const) {
+                    await setConfig(page, { position: `${vertical}_${horizontal}`, offset_x, offset_y });
+                    const corner = await distances();
+                    expect(corner[horizontal]).toBeCloseTo(x, 0);
+                    expect(corner[vertical]).toBeCloseTo(y, 0);
+                }
             }
         }
+    });
+
+    test("a tap on either half changes the view, on the plan and in a room", async ({ page }) => {
+        await setupElectricity(page);
+        const button = toggle(page).locator("button");
+        for (const half of [".plan", ".electricity"]) {
+            await expect(button).toHaveAttribute("aria-label", "Pohled na elektřinu");
+            await expect(button.locator(".lit")).toHaveClass(/plan/);
+            await tap(page, toggle(page).locator(half));
+            await expect(layer(page)).toHaveCount(1);
+            await expect(button).toHaveAttribute("aria-label", "Běžný půdorys");
+            await expect(button.locator(".lit")).toHaveClass(/electricity/);
+            await tap(page, toggle(page).locator(half));
+            await expect(layer(page)).toHaveCount(0);
+
+            await openDetail(page);
+            await tap(page, toggle(page).locator(half));
+            await expect(panelTitle(page)).toHaveText(livingRoom.name);
+            await tap(page, toggle(page).locator(half));
+            await expect(layer(page)).toHaveCount(0);
+        }
+    });
+
+    test("show_power: false hides the watts on the plan, not in a room", async ({ page }) => {
+        await setupElectricity(page, { options: { show_power: false } });
+        for (const view of ["plan", "electricity"] as const) {
+            await select(page, view);
+            await expect(toggle(page).locator("ha-icon")).toHaveCount(2);
+            await expect(toggle(page)).toHaveText("");
+        }
+        await select(page, "plan");
+        await openDetail(page);
+        await expect(toggle(page)).toHaveText("≈ 139 W");
     });
 
     test("the plan: colours, labels and dashboard rooms", async ({ page }) => {
@@ -1550,7 +1589,7 @@ test.describe("Scalable House Plan - electricity view", () => {
         await expect(labels(page)).toHaveText(["≈ 139 W"]);
     });
 
-    test("the bolt in a room leads to it in the panel, the plan button to the normal plan", async ({ page }) => {
+    test("the switch leads from a room to the same one in the panel, and from there to the normal plan", async ({ page }) => {
         await setupElectricity(page);
         await markPlanEntry(page);
         await openDetail(page);
@@ -1559,7 +1598,6 @@ test.describe("Scalable House Plan - electricity view", () => {
         await select(page, "electricity");
         await expect(detail(page)).toHaveCount(0);
         await expect(toggle(page)).toHaveCount(1);
-        await expect(toggle(page).locator(".electricity")).toHaveAttribute("aria-pressed", "true");
         await expect(panelTitle(page)).toHaveText(livingRoom.name);
         await goBack(page);
         await expect(panelTitle(page)).toHaveText("Celý dům");
@@ -1586,7 +1624,8 @@ test.describe("Scalable House Plan - electricity view", () => {
         await setupElectricity(page);
         await markPlanEntry(page);
         await select(page, "electricity");
-        await tap(page, panel(page).locator(".row.room[data-room-index='2']"));
+        const openInPanel = () => tap(page, panel(page).locator(".row.room[data-room-index='2']"));
+        await openInPanel();
         await expect(panelTitle(page)).toHaveText(garage.name);
         await expect(detail(page)).toHaveCount(0);
         await goBack(page);
@@ -1597,39 +1636,26 @@ test.describe("Scalable House Plan - electricity view", () => {
             await settle(page);
             await expect(detail(page).locator("state-icon-shp")).toHaveCount(1);
         };
-        // Over the open room; Back returns to it, also after the bolt has opened the dashboard room in the panel
-        for (const openRoom of [true, false]) {
-            if (openRoom) {
-                await tapRoom(page, 0);
-                await tap(page, panel(page).locator(".device[data-device-id=tv] .select"));
-                await openDashboardRoom();
-                await goBack(page);
-                await expect(detail(page)).toHaveCount(0);
-                await expect(panelTitle(page)).toHaveText(livingRoom.name);
-                await expect(panel(page).locator(".selected")).toHaveCount(1);
-            }
+        // Over the open room; Back returns to it
+        await tapRoom(page, 0);
+        await tap(page, panel(page).locator(".device[data-device-id=tv] .select"));
+        await openDashboardRoom();
+        await goBack(page);
+        await expect(detail(page)).toHaveCount(0);
+        await expect(panelTitle(page)).toHaveText(livingRoom.name);
+        await expect(panel(page).locator(".selected")).toHaveCount(1);
+        await goBack(page);
+
+        // The lit half of its switch leads to the normal plan too, over another room in the panel and over itself
+        for (const openRoom of [() => tapRoom(page, 0), openInPanel]) {
+            await openRoom();
             await openDashboardRoom();
-            await toggle(page).locator(".electricity").click();
-            await expect.poll(() => historyView(page)).toBe("electricity-room");
-            await settle(page);
+            await tap(page, toggle(page).locator(".electricity"));
             await expect(detail(page)).toHaveCount(0);
-            await expect(panelTitle(page)).toHaveText(garage.name);
-            await expect(panel(page).locator(".selected")).toHaveCount(0);
-            // Over itself in the panel the bolt only closes it
-            await openDashboardRoom();
-            await toggle(page).locator(".electricity").click();
-            await expect.poll(() => historyView(page)).toBe("electricity-room");
-            await settle(page);
-            await expect(detail(page)).toHaveCount(0);
-            await expect(panelTitle(page)).toHaveText(garage.name);
-            await goBack(page);
-            if (openRoom) {
-                await expect(panelTitle(page)).toHaveText(livingRoom.name);
-                await expect(panel(page).locator(".selected")).toHaveCount(0);
-                await goBack(page);
-            }
-            await expect(panelTitle(page)).toHaveText("Celý dům");
+            await expect(panel(page)).toHaveCount(0);
             await expectPlanEntry(page);
+            await select(page, "electricity");
+            await expect(panelTitle(page)).toHaveText("Celý dům");
         }
 
         await tapRoom(page, 0);
@@ -1745,7 +1771,7 @@ test.describe("Scalable House Plan - electricity view", () => {
         await expect(detail(page)).toHaveCount(0);
     });
 
-    test("in the card editor a room in the panel is no preview, and the bolt clears that of a previewed room", async ({ page }) => {
+    test("in the card editor a room in the panel is no preview, and the switch clears that of a previewed room", async ({ page }) => {
         await page.route("**/helman_frontend/**", (route) => route.abort());
         await openTestDashboard(page);
         // Without elements, so that nothing in the preview can be switched
@@ -1769,17 +1795,22 @@ test.describe("Scalable House Plan - electricity view", () => {
         await expect(side.locator(".room-name")).toHaveText(livingRoom.name);
         expect(await editor.evaluate((el: any) => el._previewRoomIndex)).toBeNull();
         await expect(preview.locator("scalable-house-plan-detail")).toHaveCount(0);
+        // The preview leaves the URL alone, also with a view in it
+        expect(await urlQuery(page)).toBe("?edit=1");
+        await page.evaluate(() => window.history.replaceState(window.history.state, "", "?edit=1&view=electricity"));
 
-        // The editor's eye opens the normal detail
+        // The editor's eye opens the normal detail, in a new preview with the normal plan
         await editor.evaluate((el: any) => el._applyRoomPreview(1, true));
         await expect(preview.locator("scalable-house-plan-detail .room-name")).toHaveText("Kids' room");
         await preview.locator("scalable-house-plan-detail electricity-switch-shp .electricity").click();
         await expect.poll(() => editor.evaluate((el: any) => el._previewRoomIndex)).toBeNull();
         await editor.evaluate((el: any) => { el._config = { ...el._config, max_scale: 9 }; el._configChanged(); });
         await expect(preview.locator("scalable-house-plan-detail")).toHaveCount(0);
+        await expect(side).toHaveCount(0);
+        expect(await urlQuery(page)).toBe("?edit=1&view=electricity");
     });
 
-    test("in edit mode the bolt in a previewed room stays in the view after the next config changes", async ({ page }) => {
+    test("in edit mode the switch in a previewed room keeps its view after the next config changes", async ({ page }) => {
         await setupElectricity(page);
         const setEditorConfig = (changes: object) => page.evaluate((changes) => {
             const el = (window as any).__shp.el;
@@ -1794,8 +1825,17 @@ test.describe("Scalable House Plan - electricity view", () => {
         // The editor's eye opens the normal detail, also over the panel
         await setEditorConfig({ _previewRoomIndex: 1 });
         await expect(detail(page).locator(".room-name")).toHaveText("Kids' room");
+        const previews = () => page.evaluate(() => (window as any).__shp.previews);
+        await tap(page, toggle(page).locator(".electricity"));
+        expect(await previews()).toEqual([{ roomIndex: 1, showPreview: false }]);
+        await setEditorConfig({ _previewRoomIndex: null });
+        await expect(detail(page)).toHaveCount(0);
+        await expect(panel(page)).toHaveCount(0);
+
+        // From the normal plan it leads to the room in the panel
+        await setEditorConfig({ _previewRoomIndex: 1 });
         await select(page, "electricity");
-        expect(await page.evaluate(() => (window as any).__shp.previews)).toEqual([{ roomIndex: 1, showPreview: false }]);
+        expect(await previews()).toHaveLength(2);
         for (const changes of [{ _previewRoomIndex: null }, { max_scale: 9 }]) {
             await setEditorConfig(changes);
             await expect(detail(page)).toHaveCount(0);
@@ -1814,6 +1854,172 @@ test.describe("Scalable House Plan - electricity view", () => {
         await expect(panelTitle(page)).toHaveText("Celý dům");
         await expect(page.locator("electricity-highlight-shp")).toHaveCount(0);
         await expectPlanEntry(page);
+    });
+
+    test.describe("the view in the URL", () => {
+        const showPlanAt = (page: Page, query: string) => page.evaluate((query) => window.history.replaceState({ plan: true }, "", query), query);
+
+        test("follows the switch, Back and the automatic return, and keeps the rest of the URL and the history", async ({ page }) => {
+            await setupElectricity(page);
+            await showPlanAt(page, "?kiosk=1#top");
+            const entries = await page.evaluate(() => window.history.length);
+            await select(page, "electricity");
+            expect(await urlQuery(page)).toBe("?kiosk=1&view=electricity");
+            await select(page, "plan");
+            expect(await urlQuery(page)).toBe("?kiosk=1");
+            expect(await page.evaluate(() => [window.location.hash, window.history.length])).toEqual(["#top", entries]);
+            await expectPlanEntry(page);
+
+            // By itself and by a tap, from rooms in the panel
+            for (const leave of [() => page.clock.runFor(2.1 * 60_000), () => select(page, "plan")]) {
+                await select(page, "electricity");
+                await tapRoom(page, 0);
+                await tapRoom(page, 1);
+                expect(await urlQuery(page)).toBe("?kiosk=1&view=electricity");
+                await leave();
+                await expectPlanEntry(page);
+                await expect.poll(() => urlQuery(page)).toBe("?kiosk=1");
+            }
+
+            // Back to an entry from before the switch
+            await openDetail(page);
+            await select(page, "electricity");
+            await goBack(page);
+            await expect(panelTitle(page)).toHaveText("Celý dům");
+            await expectPlanEntry(page);
+            expect(await urlQuery(page)).toBe("?kiosk=1&view=electricity");
+            await page.evaluate(() => window.history.pushState(null, ""));
+            await select(page, "plan");
+            await goBack(page);
+            await expectPlanEntry(page);
+            expect(await urlQuery(page)).toBe("?kiosk=1");
+        });
+
+        test("is not written to another page, nor by a card that has not opened the view", async ({ page }) => {
+            await setupElectricity(page);
+            await showPlanAt(page, "?view=electricity");
+            await openDetail(page);
+            await closeDetail(page);
+            expect(await urlQuery(page)).toBe("?view=electricity");
+
+            // The card gets the event before Home Assistant removes it
+            await select(page, "electricity");
+            const otherPage = await page.evaluate(() => {
+                window.history.pushState(null, "", "/shp-other-page");
+                (window as any).__shp.el._handlePopState();
+                return window.location.search;
+            });
+            expect(otherPage).toBe("");
+            await goBack(page);
+        });
+
+        test("opens the view when the card is shown again, and a kept view goes to the URL", async ({ page }) => {
+            await setupElectricity(page);
+            const showAgain = (query: string) => page.evaluate((query) => {
+                const { el } = (window as any).__shp;
+                const parent = el.parentNode;
+                el.remove();
+                window.history.replaceState({ plan: true }, "", query);
+                parent.append(el);
+            }, query).then(() => settle(page));
+            await showAgain("?view=other");
+            await expect(layer(page)).toHaveCount(0);
+            expect(await urlQuery(page)).toBe("?view=other");
+            await showAgain("?view=electricity");
+            await expect(layer(page)).toHaveCount(1);
+            await showAgain("?");
+            await expect(layer(page)).toHaveCount(1);
+            expect(await urlQuery(page)).toBe("?view=electricity");
+            await select(page, "plan");
+            await setConfig(page, { position: "hidden" });
+            await showAgain("?view=electricity");
+            await expect(layer(page)).toHaveCount(0);
+            expect(await urlQuery(page)).toBe("?view=electricity");
+        });
+
+        test("is neither read nor changed with preview, whose end makes it match the view", async ({ page }) => {
+            await setupElectricity(page);
+            const setPreview = (preview: boolean) => page.evaluate((preview) => { (window as any).__shp.el.preview = preview; }, preview).then(() => settle(page));
+            await showPlanAt(page, "?edit=1&view=electricity");
+            await setPreview(true);
+            await page.evaluate(() => {
+                const { el } = (window as any).__shp;
+                const parent = el.parentNode;
+                el.remove();
+                parent.append(el);
+            });
+            await settle(page);
+            await expect(layer(page)).toHaveCount(0);
+            await setPreview(false);
+            expect(await urlQuery(page)).toBe("?edit=1");
+
+            await setPreview(true);
+            await select(page, "electricity");
+            expect(await urlQuery(page)).toBe("?edit=1");
+            await setPreview(false);
+            expect(await urlQuery(page)).toBe("?edit=1&view=electricity");
+
+            // Without the view the parameter is another card's
+            await setConfig(page, { position: "hidden" });
+            await showPlanAt(page, "?view=electricity");
+            await setPreview(true);
+            await setPreview(false);
+            expect(await urlQuery(page)).toBe("?view=electricity");
+        });
+
+        // With Home Assistant's own states and clock: no element, so that nothing can be switched
+        test("a reload opens the view with the house, and the end of the dashboard's edit mode writes it", async ({ page }) => {
+            await page.route("**/helman_frontend/**", (route) => route.abort());
+            await openTestDashboard(page);
+            await provisionTestDashboard(page, buildDashboardConfig({ ...FIXTURE_CARD, rooms: ROOMS.map((room) => ({ ...room, entities: [] })) }));
+            await openTestDashboard(page);
+            // A reload loses the fake Helman; until it is installed again the card waits for the answer
+            const answerHelman = async () => {
+                await installHelman(page, "tree");
+                await expect(toggle(page)).toHaveCount(1);
+            };
+            const reload = async () => {
+                await page.reload();
+                await page.locator("scalable-house-plan-room").first().waitFor({ state: "attached", timeout: 30_000 });
+            };
+            await answerHelman();
+            await toggle(page).click();
+            for (const isRoomOpen of [false, true]) {
+                if (isRoomOpen) {
+                    await layer(page).locator(".room").first().click();
+                    await expect(panelTitle(page)).toHaveText(livingRoom.name);
+                }
+                await reload();
+                await expect(toggle(page)).toHaveCount(0);
+                await expect(page).toHaveURL(/\?view=electricity$/);
+                // Nor does the end of preview before the answer
+                await page.locator("scalable-house-plan").first().evaluate(async (el: any) => {
+                    for (const preview of [true, false]) {
+                        el.preview = preview;
+                        await el.updateComplete;
+                    }
+                });
+                await expect(page).toHaveURL(/\?view=electricity$/);
+                await answerHelman();
+                await expect(panelTitle(page)).toHaveText("Celý dům");
+                await expect(page).toHaveURL(/\?view=electricity$/);
+            }
+            await toggle(page).click();
+            await expect(layer(page)).toHaveCount(0);
+            await expect.poll(() => urlQuery(page)).toBe("");
+            await reload();
+            await answerHelman();
+            await expect(layer(page)).toHaveCount(0);
+
+            // The same card is a preview while the dashboard is edited
+            await enterDashboardEditMode(page);
+            await toggle(page).locator("button").evaluate((button: HTMLElement) => button.click());
+            await expect(layer(page)).toHaveCount(1);
+            expect(await urlQuery(page)).toBe("?edit=1");
+            await page.locator("ha-panel-lovelace").evaluate((el: any) => el.lovelace.setEditMode(false));
+            await expect.poll(() => urlQuery(page)).toBe("?view=electricity");
+            await expect(layer(page)).toHaveCount(1);
+        });
     });
 
     test.describe("a room and its distribution boxes", () => {
@@ -2946,7 +3152,7 @@ test.describe("Scalable House Plan - electricity view editor", () => {
     test("writes the electricity_view options", async ({ page }) => {
         await openTestDashboard(page);
         // Options left empty or incomplete in YAML show their defaults
-        await provisionTestDashboard(page, buildDashboardConfig({ ...CLEAN_CARD_CONFIG, electricity_view: { position: null, limits: [50] } }));
+        await provisionTestDashboard(page, buildDashboardConfig({ ...CLEAN_CARD_CONFIG, electricity_view: { position: null, offset_y: 0, limits: [50] } }));
         await openTestDashboard(page);
         await enterDashboardEditMode(page);
         await openCardEditor(page);
@@ -2955,13 +3161,19 @@ test.describe("Scalable House Plan - electricity view editor", () => {
         await editor.locator(".section-header").filter({ hasText: "Pohled na elektřinu" }).click();
         const section = editor.locator(".electricity-view");
         await section.getByText("Vlevo nahoře").click();
-        for (const option of ["offset_x", "offset_y", "return_after"]) {
-            await section.locator(`[data-option=${option}] input[type=number], [data-option=${option}] [role=spinbutton]`).first().fill("7");
-        }
+        const [offsetX, offsetY] = ["offset_x", "offset_y"].map((option) => section.locator(`[data-option=${option}] input`));
+        await expect(offsetX).toHaveValue("2%");
+        await expect(offsetY).toHaveValue("0");
+        await offsetX.fill("100");
+        await offsetY.fill("5 %");
+        // Not saved
+        await offsetX.fill("px");
+        await section.locator("[data-option=show_power] ha-switch").click();
+        await section.locator("[data-option=return_after]").locator("input[type=number], [role=spinbutton]").first().fill("7");
         await section.locator(".limits input").nth(1).fill("400");
 
         await expect.poll(() => editor.evaluate((el: any) => el._config.electricity_view)).toEqual({
-            position: "top_left", offset_x: 7, offset_y: 7, return_after: 7, limits: [50, 400, 1000],
+            position: "top_left", offset_x: 100, offset_y: "5%", show_power: false, return_after: 7, limits: [50, 400, 1000],
         });
     });
 });

@@ -113,8 +113,9 @@ export interface DynamicColorsConfig {
 /** The electricity view, available with Helman. Defaults: getElectricityViewOptions(). */
 export interface ElectricityViewConfig {
     position?: 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right' | 'hidden';  // Corner of the switch; hidden = no view
-    offset_x?: number;       // Distance from the side, % of the plan's width
-    offset_y?: number;       // Distance from the top or bottom, % of the plan's height
+    offset_x?: number | string;  // Distance from the side: picture pixels, or "2%" of the plan's width
+    offset_y?: number | string;  // Distance from the top or bottom: picture pixels, or "3%" of the plan's height
+    show_power?: boolean;    // The house's watts in the switch on the plan
     return_after?: number;   // Minutes after the last touch, 0 = never
     limits?: number[];       // W from which a room is yellow, orange and red
 }
