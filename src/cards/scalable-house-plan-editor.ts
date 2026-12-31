@@ -1114,6 +1114,10 @@ export class ScalableHousePlanEditor extends LitElement implements LovelaceCardE
                 ${this._renderElectricityOption('return_after', this.localize('editor.electricity_return_after'), options.return_after,
                     { number: { min: 0, max: 15, mode: 'slider', unit_of_measurement: 'min' } },
                     this.localize('editor.electricity_return_after_helper'))}
+                ${this._renderElectricityOption('panel_width', this.localize('editor.electricity_panel_width'), options.panel_width,
+                    { number: { min: 300, mode: 'box', unit_of_measurement: 'px' } }, this.localize('editor.electricity_panel_size_helper'))}
+                ${this._renderElectricityOption('panel_height', this.localize('editor.electricity_panel_height'), options.panel_height,
+                    { number: { min: 25, max: 85, mode: 'slider', unit_of_measurement: '%' } }, this.localize('editor.electricity_panel_size_helper'))}
                 <div>${this.localize('editor.electricity_limits')}</div>
                 <div class="limits">
                     ${['yellow', 'orange', 'red'].map((color, index) => html`

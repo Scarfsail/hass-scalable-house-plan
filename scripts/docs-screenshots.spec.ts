@@ -437,7 +437,7 @@ async function openElectricityView(page: Page, viewport = DESKTOP): Promise<void
 /** Opens a room in the electricity panel, as a tap on the plan would, and selects one of its devices. */
 async function selectInRoom(page: Page, room: string, deviceId: string): Promise<void> {
     await cardCall(page, "_openRoomDetail", roomIndex(room));
-    await card(page).locator(`electricity-panel-shp .device[data-device-id=${deviceId}]`).click();
+    await card(page).locator(`electricity-panel-shp .rooms .device[data-device-id=${deviceId}]`).click();
     await settle(page);
 }
 
@@ -474,6 +474,14 @@ test("a breaker opened in its distribution box", async ({ page }) => {
     await shoot("electricity-open-breaker", card(page));
 });
 
+test("a consumer opened in the electricity panel", async ({ page }) => {
+    await openElectricityView(page);
+    await card(page).locator("electricity-panel-shp .consumers + .more").click();
+    await card(page).locator("electricity-panel-shp .consumers .device[data-device-id=breaker_lights]").click();
+    await settle(page);
+    await shoot("electricity-consumers", card(page));
+});
+
 test("a search in the electricity panel", async ({ page }) => {
     await openElectricityView(page);
     await card(page).locator("electricity-panel-shp .search-open").click();
@@ -484,7 +492,8 @@ test("a search in the electricity panel", async ({ page }) => {
 
 test("phone electricity view", async ({ page }) => {
     await openElectricityView(page, PHONE);
-    await selectInRoom(page, "Living room", "tv");
+    await card(page).locator("electricity-panel-shp .tabs [data-list=consumers]").click();
+    await settle(page);
     await shoot("electricity-phone", card(page));
 });
 

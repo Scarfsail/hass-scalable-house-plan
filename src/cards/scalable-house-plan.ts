@@ -21,9 +21,11 @@ import {
     type PlanHighlight,
     type PowerTotal,
 } from "../utils/electricity";
+import { NARROW_CARD_PX, getPanelLimits, limitPanelSize, readPanelMemory, savePanelMemory, type PanelMemory } from "../utils/electricity-panel";
 import { HELMAN_ENTITY_DETAIL_TAG, loadHelmanAreas, loadHelmanElectricity, loadHelmanEntityIds, type ElectricityTree } from "../utils/helman";
 import { watchHassRestart } from "../utils/restart-reload";
 import "../components/door-window-detail-shp";
+import "../components/electricity-divider-shp";
 import "../components/electricity-panel-shp";
 import type { ElectricityPanel } from "../components/electricity-panel-shp";
 import "../components/electricity-switch-shp";
@@ -39,7 +41,8 @@ import type {
     RoomEntityCache
 } from "./types";
 
-const ELECTRICITY_PANEL_PX = 380;
+// The size of the electricity panel is the layout's alone. Inherited, each step of a drag would restyle all that is in the card.
+CSS.registerProperty?.({ name: '--panel-size', syntax: '*', inherits: false });
 
 // Legacy interface for internal processing (after transformation)
 interface PictureElement {
@@ -94,6 +97,11 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
 
     private resizeObserver: ResizeObserver;
 
+    // The card's own size, at once: the electricity panel is laid out by it
+    private _cardObserver = new ResizeObserver(([{ contentRect }]) => this._measureCard(contentRect));
+    private _observedCard?: Element;
+    private _cardSize?: { width: number; height: number };
+
     private config?: ScalableHousePlanConfig;
 
     // Entities with a Helman device detail: their more-info opens that detail instead (read once per page load)
@@ -122,6 +130,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     @state() private _electricityTree?: ElectricityTree;  // Missing without Helman: no switch and no view
     @state() private _electricityView = false;
     @state() private _selection?: ElectricitySelection;  // What is open in the electricity panel
+    @state() private _panelMemory: PanelMemory = { folded: [] };  // The size of the panel dragged on this device
 
     // Performance optimization: Cache entity IDs per room to avoid expensive lookups.
     // Replaced, never mutated, so that the views notice. Keyed by the room object: names may repeat.
@@ -158,26 +167,22 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
                 height: 100%;
             }
             
-            .card-width {
-                height: 100%;
-                container-type: inline-size;
-            }
-
+            .card-width,
             .layout {
                 height: 100%;
             }
 
-            /* The electricity panel is beside the plan, on a narrow card under it */
+            /* The electricity panel is beside the plan, on a narrow card under it. They fill the card; the plan's own height
+               would make it higher. A card without a height of its own, as in the card editor, is 400 px high. */
             .layout.with-panel {
                 display: grid;
-                grid-template: minmax(0, 1fr) / 1fr ${ELECTRICITY_PANEL_PX}px;
-            }
-
-            /* They fill the card; the plan's own height would make it higher.
-               A card without a height of its own, as in the card editor, is 400 px high. */
-            .layout.with-panel > * {
+                grid-template: minmax(0, 1fr) / minmax(0, 1fr) var(--panel-size);
                 contain: size;
                 contain-intrinsic-height: 400px;
+            }
+
+            .layout.narrow {
+                grid-template: minmax(0, 1fr) var(--panel-size) / minmax(0, 1fr);
             }
 
             .plan-area {
@@ -186,27 +191,35 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
             }
 
             electricity-panel-shp {
+                grid-area: 1 / 2;
                 border-left: 1px solid var(--divider-color);
             }
 
-            @container (width < 800px) {
-                .layout.with-panel {
-                    grid-template: minmax(0, 44fr) minmax(0, 56fr) / 1fr;
-                }
-
-                /* 44 % of the 400 px */
-                .layout.with-panel > * {
-                    contain-intrinsic-height: 176px;
-                }
-
-                electricity-panel-shp {
-                    border-left: none;
-                    border-top: 1px solid var(--divider-color);
-                }
+            /* Over the line between the plan and the panel, clear of the panel's rows */
+            electricity-divider-shp {
+                grid-area: 1 / 2;
+                position: relative;
+                width: 24px;
+                margin-left: -14px;
             }
 
+            .narrow electricity-panel-shp {
+                grid-area: 2 / 1;
+                border-left: none;
+                border-top: 1px solid var(--divider-color);
+            }
+
+            .narrow electricity-divider-shp {
+                grid-area: 2 / 1;
+                width: auto;
+                height: 24px;
+                margin: -14px 0 0;
+            }
+
+            /* Also over the edge of the panel */
             .electricity-bar {
                 position: absolute;
+                z-index: 1;
             }
 
             .detail-overlay {
@@ -410,6 +423,9 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
             this._highlight = undefined;
             return;
         }
+        if (changedProperties.has('_electricityView')) {
+            this._panelMemory = readPanelMemory();
+        }
         const isModelChanged = ['_hass', '_electricityView', '_roomEntityCache'].some((key) => changedProperties.has(key));
         if (isModelChanged) {
             this._electricity = computeElectricity(this._electricityTree!, this._hass!.states, this.config!.rooms);
@@ -425,6 +441,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
 
     updated(changedProperties: Map<string | number | symbol, unknown>) {
         super.updated(changedProperties);
+        this._observeCard();
 
         // Clean up drag controllers when editor mode is turned off
         if (changedProperties.has('_editorMode') && changedProperties.get('_editorMode') === true && !this._editorMode) {
@@ -582,15 +599,20 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
             </div>
         `: html``;;
 
+        const panel = this._electricity && this._cardSize ? this._getPanelLayout(this._cardSize) : undefined;
+
         // Show room detail as overlay on top of overview
         return html`
             <div class="card-width">
-                <div class="layout ${this._electricity ? 'with-panel' : ''}">
+                <div
+                    class="layout ${panel ? 'with-panel' : ''} ${panel?.isNarrow ? 'narrow' : ''}"
+                    style=${panel ? `--panel-size: ${panel.size}${panel.unit}` : nothing}
+                >
                     <div class="plan-area">
                         ${overviewHtml}
                         ${this._currentView === 'overview' ? this._renderElectricityBar() : nothing}
                     </div>
-                    ${this._electricity ? this._renderElectricityPanel(this._electricity) : nothing}
+                    ${panel ? this._renderElectricityPanel(this._electricity!, panel) : nothing}
                 </div>
             </div>
             ${detailHtml}
@@ -614,17 +636,42 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         `;
     }
 
-    private _renderElectricityPanel(electricity: ElectricityModel) {
+    /** The place of the panel and its size: the dragged one, else that of the config, within the limits of this card. */
+    private _getPanelLayout(card: { width: number; height: number }) {
+        const isNarrow = card.width < NARROW_CARD_PX;
+        const limits = getPanelLimits(card, isNarrow);
+        const { panel_width, panel_height } = this._electricityOptions;
+        const { width = panel_width, height = panel_height } = this._panelMemory;
+        return { isNarrow, limits, size: limitPanelSize(isNarrow ? height : width, limits), unit: isNarrow ? '%' : 'px', cardHeight: card.height };
+    }
+
+    private _renderElectricityPanel(electricity: ElectricityModel, panel: ReturnType<ScalableHousePlan['_getPanelLayout']>) {
+        const { isNarrow, limits, size, unit, cardHeight } = panel;
         return html`
             <electricity-panel-shp
                 .hass=${this._hass}
                 .electricity=${electricity}
                 .config=${this.config}
                 .limits=${this._electricityOptions.limits}
+                .narrow=${isNarrow}
                 .selection=${this._selection}
                 .onSelect=${this._selectInPanel}
             ></electricity-panel-shp>
+            <electricity-divider-shp
+                .hass=${this._hass}
+                .narrow=${isNarrow}
+                .size=${size}
+                .limits=${limits}
+                .cardHeight=${cardHeight}
+                .onDrag=${(dragged: number) => this.renderRoot.querySelector<HTMLElement>('.layout')?.style.setProperty('--panel-size', `${dragged}${unit}`)}
+                .onResize=${(resized?: number) => this._resizePanel(isNarrow ? 'height' : 'width', resized)}
+            ></electricity-divider-shp>
         `;
+    }
+
+    private _resizePanel(side: 'width' | 'height', size?: number) {
+        this._panelMemory = { ...this._panelMemory, [side]: size };
+        savePanelMemory({ [side]: size });
     }
 
     private _renderElectricitySwitch(total: PowerTotal | undefined) {
@@ -744,9 +791,12 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     /** A tap on a room in the plan opens it in the panel's normal list, a second one closes it. */
     private _tapElectricityRoom(index: number) {
         this._flushHass();
-        const wasSearching = this.renderRoot.querySelector<ElectricityPanel>('electricity-panel-shp')?.endSearch();
+        const panel = this.renderRoot.querySelector<ElectricityPanel>('electricity-panel-shp');
+        const wasSearching = panel?.endSearch();
         const isOpen = this._electricityRoomIndex === index && !wasSearching;
         this._selection = isOpen ? undefined : { list: 'rooms', place: index, type: 'room' };
+        // The end of the search updates the panel before the card does, and it opens the list with the selection
+        if (panel) panel.selection = this._selection;
     }
 
     /** The room's power: from the model in the electricity view, else only this room's sum. None without the switch. */
@@ -940,6 +990,23 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         window.removeEventListener('input', this._restartReturnTimer, true);
         this.removeEventListener('hass-more-info', this._handleMoreInfo);
         this.removeEventListener('shp-door-window-detail', this._handleDoorWindowDetail);
+    }
+
+    /** It is a new element after the entities view was open. */
+    private _observeCard() {
+        const card = this.renderRoot.querySelector('.card-width') ?? undefined;
+        if (card === this._observedCard) return;
+        this._cardObserver.disconnect();
+        if (card) this._cardObserver.observe(card);
+        this._observedCard = card;
+    }
+
+    private _measureCard({ width, height }: DOMRectReadOnly) {
+        // Not shown
+        if (width === 0) return;
+        this._cardSize = { width, height };
+        // Only the panel depends on it
+        if (this._electricityView) this.requestUpdate();
     }
 
     onResize() {

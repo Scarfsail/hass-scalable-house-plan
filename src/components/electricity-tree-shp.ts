@@ -52,7 +52,7 @@ interface HeadingRow {
 }
 
 /**
- * A list of the panel: rooms or distribution boxes, and in the open one its devices. A tap selects a row
+ * A list of the panel: rooms, consumers or distribution boxes, and in the open one its devices. A tap selects a row
  * and opens what is in it, nothing is switched.
  */
 @customElement("electricity-tree-shp")
@@ -78,6 +78,17 @@ export class ElectricityTreeElement extends LitElement {
         .section > .item,
         .section > .empty {
             margin: 0 5px;
+        }
+
+        /* An outermost row like a room's */
+        .section.consumer > .item {
+            --gap: 0px;
+            margin: 0;
+        }
+
+        /* A frame in it is clear of its own */
+        .section.consumer > .item > div > .under {
+            margin-right: 5px;
         }
 
         /* What isn't in Helman, or in no box */
@@ -253,8 +264,7 @@ export class ElectricityTreeElement extends LitElement {
 
     // Render method
     render() {
-        return repeat(this.sections, ({ heading }) => typeof heading !== "object" ? heading : "place" in heading ? heading.place : heading.box.id,
-            (section) => this._renderSection(section));
+        return repeat(this.sections, getSectionKey, (section) => this._renderSection(section));
     }
 
     // Private helper methods
@@ -262,6 +272,14 @@ export class ElectricityTreeElement extends LitElement {
         const items = (shown: DeviceNode[]) => repeat(shown, ({ device }) => device.id, (node) => this._renderNode(node));
         if (heading === "no_box") {
             return html`<div class="section"><div class="caption">${this._localize("electricity.no_box")}</div>${items(nodes)}</div>`;
+        }
+        if (heading === "consumer") {
+            const [node] = nodes;
+            const isOpen = this._wayIds.has(node.device.id) && this._getRowsUnder(node).length > 0;
+            return html`<div class="section consumer ${isOpen ? "framed" : ""}">${this._renderNode(node, nothing, false)}</div>`;
+        }
+        if ("unexplained" in heading) {
+            return html`<div class="section">${this._renderFixedRow("unexplained", "mdi:help-circle-outline", "unexplained", heading.unexplained)}</div>`;
         }
         const isRoom = "place" in heading;
         const selection: ElectricitySelection = isRoom ? { list: "rooms", place: heading.place, type: "room" } : { list: "boxes", type: "box", id: heading.box.id };
@@ -339,17 +357,18 @@ export class ElectricityTreeElement extends LitElement {
         `;
     }
 
-    private _renderNode(node: DeviceNode, lines: TemplateResult | typeof nothing = nothing): TemplateResult {
+    /** The frame of an outermost row is around its section. */
+    private _renderNode(node: DeviceNode, lines: TemplateResult | typeof nothing = nothing, hasOwnFrame = true): TemplateResult {
         const { device, status, isOn, whole, notes, count } = node;
         const isSelected = device.id === this._selectedDeviceId;
-        const selection: ElectricitySelection = this._openPlace === undefined ? { list: "boxes", type: "device", id: device.id }
-            : { list: "rooms", place: this._openPlace, type: "device", id: device.id };
+        const selection: ElectricitySelection = this.list === "rooms" ? { list: "rooms", place: this._openPlace!, type: "device", id: device.id }
+            : { list: this.list, type: "device", id: device.id };
         const under = this._getRowsUnder(node);
         const detailsText = this._localize("electricity.details");
         return html`
             <div class="item ${device.isBreaker ? "breaker" : ""}">
                 ${lines}
-                <div class=${isSelected && under.length > 0 ? "framed" : ""}>
+                <div class=${isSelected && hasOwnFrame && under.length > 0 ? "framed" : ""}>
                     <div
                         class="row device ${status.tone} ${isOn ? "on" : ""} ${this._wayIds.has(device.id) ? "on-way" : ""} ${isSelected ? "selected" : ""}"
                         data-device-id=${device.id}
@@ -390,19 +409,26 @@ export class ElectricityTreeElement extends LitElement {
 
     private _renderOtherThings({ power, areaId }: NonNullable<DeviceNode["otherThings"]>, lines: TemplateResult) {
         // In a room they count there
-        const note = this.list === "boxes" && areaId !== null ? getAreaName(this.hass, areaId) ?? areaId : undefined;
+        const note = this.list !== "rooms" && areaId !== null ? getAreaName(this.hass, areaId) ?? areaId : undefined;
         return html`
             <div class="item">
                 ${lines}
-                <div class="row other-things using on">
-                    <ha-icon icon="mdi:power-plug"></ha-icon>
-                    <span class="text">
-                        <span class="name">${this._localize("electricity.other_things")}</span>
-                        ${note ? html`<span class="note">${note}</span>` : nothing}
-                    </span>
-                    <span class="value">${formatPower(power)}</span>
-                    ${renderShareLine(power, null, this.electricity.house, this.limits)}
-                </div>
+                ${this._renderFixedRow("other-things", "mdi:power-plug", "other_things", power, note)}
+            </div>
+        `;
+    }
+
+    /** Power that is no device's, so its row can't be selected. */
+    private _renderFixedRow(className: string, icon: string, text: string, power: PowerTotal, note?: string) {
+        return html`
+            <div class="row ${className} using on">
+                <ha-icon icon=${icon}></ha-icon>
+                <span class="text">
+                    <span class="name">${this._localize(`electricity.${text}`)}</span>
+                    ${note ? html`<span class="note">${note}</span>` : nothing}
+                </span>
+                <span class="value">${formatPower(power)}</span>
+                ${renderShareLine(power, null, this.electricity.house, this.limits)}
             </div>
         `;
     }
@@ -427,6 +453,14 @@ export class ElectricityTreeElement extends LitElement {
         if (!isSelected) this._select(event, selection, isSelected);
         this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: detailEntityId }, bubbles: true, composed: true }));
     }
+}
+
+/** Stays the same while its row moves in the list. */
+function getSectionKey({ heading, nodes }: TreeSection): string | number {
+    if (heading === "consumer") return nodes[0].device.id;
+    if (typeof heading !== "object") return heading;
+    if ("unexplained" in heading) return "unexplained";
+    return "place" in heading ? heading.place : heading.box.id;
 }
 
 function getStrongestLook(rows: LinkedRow[]): LinkedRow["look"] {

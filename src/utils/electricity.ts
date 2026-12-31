@@ -17,7 +17,12 @@ const ELECTRICITY_VIEW_DEFAULTS: Required<ElectricityViewConfig> = {
     show_power: true,
     return_after: 2,
     limits: [50, 300, 1000],
+    panel_width: 380,
+    panel_height: 56,
 };
+
+/** How many devices the consumers list has beside the plan until it is unfolded. */
+const LARGEST_CONSUMERS = 5;
 
 /** For display only: totals add up the readings, whatever the state. */
 export type DeviceState = "no_power" | "unreachable" | "cut" | "using" | "off" | "idle" | "unknown";
@@ -148,7 +153,8 @@ export interface PlaceTree {
 
 /** The outermost row of a list, with the rows it lists while it is open. */
 export interface TreeSection {
-    heading: { place: ElectricityPlace } | BoxReading | "no_box";
+    /** A consumer is its own heading: the only one of the nodes. */
+    heading: { place: ElectricityPlace } | BoxReading | "no_box" | "consumer" | { unexplained: PowerTotal };
     nodes: DeviceNode[];
     /** In a room, below the others. */
     unknown?: DeviceNode[];
@@ -156,13 +162,25 @@ export interface TreeSection {
     count: number;
 }
 
-/** The lists of the panel. The same device can be in both. */
-export type ElectricityList = "rooms" | "boxes";
+/** What the consumers list shows. */
+export interface Consumers {
+    /** By power, and between those that use some and the others what no device explains. */
+    sections: TreeSection[];
+    /** The devices left out, and how many of them are switched off. */
+    hiddenCount: number;
+    hiddenOffCount: number;
+    /** Something can be left out, also while all is listed. */
+    isLong: boolean;
+}
+
+/** The lists of the panel. The same device can be in all of them. */
+export type ElectricityList = "rooms" | "consumers" | "boxes";
 
 /** The selected row, and the list it was tapped in; in the rooms also the place it is in, which is open. */
 export type ElectricitySelection =
     | { list: "rooms"; place: ElectricityPlace; type: "room" }
     | { list: "rooms"; place: ElectricityPlace; type: "device"; id: string }
+    | { list: "consumers"; type: "device"; id: string }
     | { list: "boxes"; type: "device" | "box"; id: string };
 
 /** What a search has found by its name in the whole house, whatever is selected. */
@@ -219,6 +237,8 @@ export function getElectricityViewOptions(config?: ElectricityViewConfig | null)
         show_power: config?.show_power ?? defaults.show_power,
         return_after: config?.return_after ?? defaults.return_after,
         limits: defaults.limits.map((limit, index) => config?.limits?.[index] ?? limit),
+        panel_width: config?.panel_width ?? defaults.panel_width,
+        panel_height: config?.panel_height ?? defaults.panel_height,
     };
 }
 
@@ -320,18 +340,59 @@ export function getBoxSections(model: ElectricityModel, selection?: ElectricityS
     });
 }
 
-/** One level up from the selection, in the same list: the device it hangs on, else its room or its box; none from these. */
+/**
+ * The top-level devices by power, with everything under the one that is selected in this list, or that a selected device
+ * is in. The short list has the largest ones beside the plan, and all that use power under it. The one with the selection
+ * is always listed.
+ */
+export function getConsumers(
+    model: ElectricityModel,
+    { narrow, showsAll }: { narrow: boolean; showsAll: boolean },
+    selection?: ElectricitySelection,
+): Consumers {
+    const [open] = selection?.list === "consumers" ? getWay(model, selection.id) : [];
+    const consumers = model.devices.filter(({ parent }) => !parent).map((reading) => ({
+        power: getUsedPower(reading),
+        node: createNode(model, reading, { withRooms: true, isShown: reading === open ? () => true : undefined }),
+    })).sort((a, b) => b.power - a.power);
+    const others = consumers.filter(({ node, power }, index) => node.device !== open?.device && (narrow ? power === 0 : index >= LARGEST_CONSUMERS));
+    const hidden = showsAll ? [] : others;
+
+    const listed = consumers.filter((consumer) => !hidden.includes(consumer));
+    const toSection = ({ node }: { node: DeviceNode }): TreeSection => ({ heading: "consumer", nodes: [node], count: node.count });
+    const unexplained = getUnexplained(model);
+    // Never the only one that is left out
+    const showsUnexplained = unexplained && (narrow || hidden.length === 0);
+    return {
+        sections: [
+            ...listed.filter(({ power }) => power > 0).map(toSection),
+            ...(showsUnexplained ? [{ heading: { unexplained }, nodes: [], count: 0 }] : []),
+            ...listed.filter(({ power }) => power === 0).map(toSection),
+        ],
+        hiddenCount: hidden.length,
+        hiddenOffCount: hidden.filter(({ node }) => node.status.text === "off").length,
+        isLong: others.length > 0,
+    };
+}
+
+/** What the house's meter reads beyond all devices, from 1 W; `undefined` without its reading. */
+function getUnexplained({ house, devices }: ElectricityModel): PowerTotal | undefined {
+    const power = house ? house.power - sumOwnPower(devices).power : 0;
+    return power >= USING_FROM_W ? { power, isEstimated: false } : undefined;
+}
+
+/** One level up from the selection, in the same list: the device it hangs on, else its room or its box; none from these, nor from a consumer. */
 export function getSelectionAbove(model: ElectricityModel, selection: ElectricitySelection): ElectricitySelection | undefined {
     if (selection.type !== "device") return undefined;
     const reading = model.devices.find(({ device }) => device.id === selection.id);
     if (reading?.parent) return { ...selection, id: reading.parent.device.id };
     if (selection.list === "rooms") return { list: "rooms", place: selection.place, type: "room" };
-    return reading?.device.boxId ? { list: "boxes", type: "box", id: reading.device.boxId } : undefined;
+    return selection.list === "boxes" && reading?.device.boxId ? { list: "boxes", type: "box", id: reading.device.boxId } : undefined;
 }
 
 /**
  * The selection when its list can show it, else `undefined`: the normal list, or the result of a search. That has a room
- * by its own name, and a device from a room that it doesn't have under its box.
+ * by its own name, and a device from a room that it doesn't have, or from the consumers, under its box.
  */
 export function keepSelection(
     model: ElectricityModel,
@@ -351,6 +412,10 @@ export function keepSelection(
         return matches?.devices.has(selection.id) ? { list: "boxes", type: "device", id: selection.id } : undefined;
     }
     const { type, id } = selection;
+    if (selection.list === "consumers") {
+        if (matches) return matches.devices.has(id) ? { list: "boxes", type: "device", id } : undefined;
+        return model.devices.some(({ device }) => device.id === id) ? selection : undefined;
+    }
     if (matches) return (type === "box" ? matches.boxes : matches.devices).has(id) ? selection : undefined;
     const boxId = type === "box" ? id : model.devices.find(({ device }) => device.id === id)?.device.boxId;
     return model.boxes.some(({ box }) => box.id === boxId) ? selection : undefined;
@@ -776,6 +841,12 @@ function getTotal(reading: DeviceReading): PowerTotal | null {
     if (reading.power !== null) return { power: reading.power, isEstimated: reading.device.isEstimated };
     const under = getAllUnder(reading).filter(hasPower);
     return under.some(({ power }) => power !== null) ? sumOwnPower(under, "livePower") : null;
+}
+
+/** What the device and everything under it use now, in W: 0 below what counts as using power. Also of an unreachable one, whose row has no watts. */
+function getUsedPower(reading: DeviceReading): number {
+    const power = hasPower(reading) ? getTotal(reading)?.power ?? 0 : 0;
+    return power >= USING_FROM_W ? power : 0;
 }
 
 /** What flows to the devices now, in W. */
