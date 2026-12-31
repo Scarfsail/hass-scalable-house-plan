@@ -45,13 +45,13 @@ export class ElectricityLayer extends LitElement {
             pointer-events: none;
         }
 
-        /* Beside the way to the selected device or box */
-        .faint .room {
+        /* Beside the open room, or the way to the selected device or box */
+        .room.faint {
             fill-opacity: 0.2;
             stroke-opacity: 0.33;
         }
 
-        .faint .hatch {
+        .hatch.faint {
             opacity: 0.33;
         }
 
@@ -119,6 +119,8 @@ export class ElectricityLayer extends LitElement {
     @property({ type: Boolean, reflect: true }) public narrow = false;
     /** The way to the selected device or box: the rooms are faint under it, and its own have no labels. */
     @property({ attribute: false }) public highlight?: PlanHighlight;
+    /** The room open in the panel keeps its colour and its label, the others are faint beside it. */
+    @property({ attribute: false }) public openRoomIndex?: number;
     @property({ attribute: false }) public onRoomClick!: (room: Room, index: number) => void;
 
     // Render method
@@ -129,7 +131,7 @@ export class ElectricityLayer extends LitElement {
         const onWay = new Set([...rooms, ...boxes.map(({ room }) => room), icon?.room]);
         return html`
             ${svg`
-                <svg class=${this.highlight ? 'faint' : ''} width=${width} height=${height} viewBox="0 0 ${width} ${height}">
+                <svg width=${width} height=${height} viewBox="0 0 ${width} ${height}">
                     <defs>
                         <pattern id="hatch" width="9" height="9" patternUnits="userSpaceOnUse"
                                  patternTransform="scale(${1 / scaleX} ${1 / scaleY}) rotate(45)">
@@ -141,36 +143,42 @@ export class ElectricityLayer extends LitElement {
                 </svg>
             `}
             ${this.planRooms.map((room, index) =>
-                room.show_as_dashboard || onWay.has(index) ? nothing : this._renderLabel(room, this.electricity[index]))}
+                room.show_as_dashboard || onWay.has(index) ? nothing : this._renderLabel(room, index))}
         `;
     }
 
     // Private helper methods
+    private _getFaintClass(index: number): string {
+        const isFaint = this.openRoomIndex === undefined ? !!this.highlight : index !== this.openRoomIndex;
+        return isFaint ? 'faint' : '';
+    }
+
     private _renderRoom(room: Room, index: number) {
         const points = room.boundary.map((point) => point.join(',')).join(' ');
         const electricity = this.electricity[index];
         const level = electricity ? getPowerLevel(electricity.total.power, this.limits) : 0;
         return svg`
             <polygon
-                class="room"
+                class="room ${this._getFaintClass(index)}"
                 points=${points}
                 fill=${level > 0 ? LIMIT_COLORS[level - 1] : 'transparent'}
                 stroke=${level > 0 ? 'rgba(255, 255, 255, 0.6)' : 'none'}
                 @action=${(event: ActionHandlerEvent) => this._handleAction(event, room, index)}
                 .actionHandler=${actionHandler({ hasHold: true })}
             />
-            ${electricity?.withoutPower.includes('everything') ? svg`<polygon class="hatch" points=${points} fill="url(#hatch)" />` : nothing}
+            ${electricity?.withoutPower.includes('everything') ? svg`<polygon class="hatch ${this._getFaintClass(index)}" points=${points} fill="url(#hatch)" />` : nothing}
         `;
     }
 
-    private _renderLabel(room: Room, electricity: RoomElectricity | undefined) {
+    private _renderLabel(room: Room, index: number) {
+        const electricity = this.electricity[index];
         if (!electricity) return nothing;
         const { total, largest, withoutPower, hasBox } = electricity;
         const hasPower = getPowerLevel(total.power, this.limits) >= (this.narrow ? 2 : 1);
         const { x, y } = calculatePolygonLabelPoint(room.boundary);
         const { scaleX, scaleY } = this.scale;
         return html`
-            <div class="label ${this.highlight ? 'faint' : ''}" style="left: ${x}px; top: ${y}px; transform: translate(-50%, -50%) scale(${1 / scaleX}, ${1 / scaleY})">
+            <div class="label ${this._getFaintClass(index)}" style="left: ${x}px; top: ${y}px; transform: translate(-50%, -50%) scale(${1 / scaleX}, ${1 / scaleY})">
                 ${hasPower ? html`
                     <div class="power">
                         <ha-icon icon=${largest?.device.icon ?? DEFAULT_DEVICE_ICON}></ha-icon>

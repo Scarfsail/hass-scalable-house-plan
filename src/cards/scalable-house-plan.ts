@@ -1,6 +1,5 @@
 import { LitElement, html, css } from "lit-element"
 import { nothing } from "lit";
-import { keyed } from "lit/directives/keyed.js";
 import { customElement, property, state } from "lit/decorators.js";
 import type { HomeAssistant, LovelaceCard, LovelaceCardConfig, LovelaceCardEditor } from "../../types/ha";
 import { getAreaEntities, getAllRoomEntityIds, analyzeRoomEntities, isGroupShp } from "../utils";
@@ -18,7 +17,6 @@ import {
     getHousePower,
     keepSelection,
     type ElectricityModel,
-    type ElectricityPlace,
     type ElectricitySelection,
     type PlanHighlight,
     type PowerTotal,
@@ -27,6 +25,7 @@ import { HELMAN_ENTITY_DETAIL_TAG, loadHelmanAreas, loadHelmanElectricity, loadH
 import { watchHassRestart } from "../utils/restart-reload";
 import "../components/door-window-detail-shp";
 import "../components/electricity-panel-shp";
+import type { ElectricityPanel } from "../components/electricity-panel-shp";
 import "../components/electricity-switch-shp";
 import type {
     PositionScalingMode,
@@ -104,8 +103,10 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     private _electricity?: ElectricityModel;  // Computed only while the electricity view is open
     private _highlight?: PlanHighlight;  // The way to `_selection` and what it powers
     private _returnTimer?: number;  // Back to the normal plan; runs only in the electricity view
-    private _urlPath?: string;  // The page on which the card has put its view in the URL
-    private _detailEntry = 0;  // The `cardEntries` of the open room detail's history entry; its entities have the next one
+    private _urlPath?: string;  // The page of the card, whose URL has the view
+    private _viewEntry = 0;  // The `cardEntries` of the electricity view's history entry; 0 when it was opened by a link
+    private _detailEntry = 0;  // The same of the open room detail; its entities have the next one
+    private _isLeavingView = false;  // On the way back from the electricity view, until the browser reports the entry under it
 
     // Set by HA on cards shown in the card-editor dialog
     @property({ type: Boolean }) public preview = false;
@@ -120,9 +121,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     @state() private _doorWindowDetail?: { entityId: string; controlEntityId?: string };  // Door/window whose popup is open
     @state() private _electricityTree?: ElectricityTree;  // Missing without Helman: no switch and no view
     @state() private _electricityView = false;
-    // Places opened in the electricity panel, the open one last, with the `cardEntries` of their history entries; the whole house without any
-    @state() private _electricityRooms: { place: ElectricityPlace; entry: number }[] = [];
-    @state() private _selection?: ElectricitySelection;  // Device or box selected in the electricity panel
+    @state() private _selection?: ElectricitySelection;  // What is open in the electricity panel
 
     // Performance optimization: Cache entity IDs per room to avoid expensive lookups.
     // Replaced, never mutated, so that the views notice. Keyed by the room object: names may repeat.
@@ -338,10 +337,10 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
             ...config,
             rooms: config.rooms || [],
         };
-        // A room opened in the panel is gone, or another one is in its place
-        if (this._electricityRooms.some(({ place }) => place !== 'shared'
-            && (!this.config!.rooms[place] || this.config!.rooms[place].area !== previousRooms![place].area))) {
-            this._electricityRooms = [];
+        // Another room is in the place of the open one; what else is gone shows once the model is computed
+        const openIndex = this._electricityRoomIndex;
+        if (openIndex !== undefined && this.config.rooms[openIndex]?.area !== previousRooms![openIndex].area) {
+            this._selection = undefined;
         }
         this._electricityOptions = getElectricityViewOptions(config.electricity_view);
         if (this._electricityOptions.position === 'hidden') {
@@ -407,7 +406,6 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         // Once per published hass; a changed config replaces the room caches
         if (!this._electricityView) {
             this._electricity = undefined;
-            this._electricityRooms = [];
             this._selection = undefined;
             this._highlight = undefined;
             return;
@@ -416,11 +414,10 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         if (isModelChanged) {
             this._electricity = computeElectricity(this._electricityTree!, this._hass!.states, this.config!.rooms);
         }
-        const isRoomChanged = changedProperties.has('_electricityRooms');
-        if (isRoomChanged && this._selection) {
-            this._selection = this._keepSelection(this._selection);
+        if (changedProperties.has('_roomEntityCache')) {
+            this._keepSelection();
         }
-        if (isModelChanged || isRoomChanged || changedProperties.has('_selection')) {
+        if (isModelChanged || changedProperties.has('_selection')) {
             this._highlight = this._selection && computeHighlight(
                 this._electricity!, this._hass!, this.config!, this._electricityOptions.limits, this._selection, this._electricityRoomIndex);
         }
@@ -438,11 +435,9 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
             this._restartReturnTimer();
         }
 
-        // The initial value would delete the parameter before Helman answers
-        const isViewChanged = changedProperties.get('_electricityView') !== undefined;
-        // The dashboard's edit mode has ended
-        const isPreviewLeft = changedProperties.get('preview') === true && !this.preview && !!this._electricityTree && this._electricityOptions.position !== 'hidden';
-        if (isViewChanged || isPreviewLeft) {
+        // The dashboard's edit mode has ended. It has no history, and Home Assistant has replaced the state of the entry.
+        if (changedProperties.get('preview') === true && !this.preview && this._electricityTree && this._electricityOptions.position !== 'hidden') {
+            this._viewEntry = window.history.state?.cardEntries ?? 0;
             this._writeViewToUrl();
         }
     }
@@ -620,20 +615,16 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     }
 
     private _renderElectricityPanel(electricity: ElectricityModel) {
-        // Another place starts folded and at the top, also the same one opened again
-        return keyed(this._electricityEntry, html`
+        return html`
             <electricity-panel-shp
                 .hass=${this._hass}
                 .electricity=${electricity}
                 .config=${this.config}
                 .limits=${this._electricityOptions.limits}
-                .place=${this._electricityEntry?.place}
                 .selection=${this._selection}
                 .onSelect=${this._selectInPanel}
-                .onOpenRoom=${this._openElectricityRoom}
-                .onCloseRoom=${this._closeElectricityRoom}
             ></electricity-panel-shp>
-        `);
+        `;
     }
 
     private _renderElectricitySwitch(total: PowerTotal | undefined) {
@@ -657,107 +648,105 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         }
         this._flushHass();
         this._electricityView = true;
+        this._urlPath = window.location.pathname;
         const roomIndex = this._selectedRoomIndex;
-        if (roomIndex === null) return;
-
-        this._leaveRoomDetail();
-        if (!this._isEditMode() && window.history.state?.view === 'room-detail') {
-            history.replaceState({ ...window.history.state, view: 'electricity-room' }, '', '');
+        const { state } = window.history;
+        if (roomIndex !== null) {
+            this._leaveRoomDetail();
+            this._selection = { list: 'rooms', place: roomIndex, type: 'room' };
         }
-        this._addElectricityRoom(roomIndex);
+        // Back leads to the normal plan also from there
+        if (roomIndex !== null && !this._isEditMode() && state?.view === 'room-detail' && state.cardEntries === this._detailEntry) {
+            history.replaceState({ ...state, view: 'electricity' }, '', this._getViewUrl());
+        } else {
+            this._pushHistory('electricity', this._getViewUrl());
+        }
+        this._viewEntry = window.history.state?.cardEntries ?? 0;
     };
 
-    /** Opens the electricity view when the URL has it. An open view, also one from before another page was shown, goes to the URL. */
+    /** Shows the view that the URL has, when the card is shown and after Back and Forward. */
     private _syncViewWithUrl() {
         if (!this._electricityTree || this._electricityOptions.position === 'hidden' || this.preview || !this.isConnected) return;
-        if (new URLSearchParams(window.location.search).get('view') === 'electricity') {
-            this._electricityView = true;
+        const { state } = window.history;
+        // The view's own entry, also after a refresh. On another one, such as a link's, it is as if it was opened there.
+        if (state?.view === 'electricity' || !this._electricityView) {
+            this._viewEntry = state?.cardEntries ?? 0;
         }
-        if (this._electricityView) {
-            this._writeViewToUrl();
-        }
+        this._urlPath = window.location.pathname;
+        this._electricityView = this._isViewInUrl();
     }
 
-    /** Makes the URL match the view, without a history entry; the normal plan has no parameter. */
-    private _writeViewToUrl() {
-        if (this.preview || !this.isConnected) return;
-        this._urlPath = window.location.pathname;
+    private _isViewInUrl(): boolean {
+        return new URLSearchParams(window.location.search).get('view') === 'electricity';
+    }
+
+    /** The current URL with the view; the normal plan has no parameter. */
+    private _getViewUrl(): URL {
         const url = new URL(window.location.href);
-        const isInUrl = url.searchParams.get('view') === 'electricity';
-        if (isInUrl === this._electricityView) return;
         if (this._electricityView) {
             url.searchParams.set('view', 'electricity');
         } else {
             url.searchParams.delete('view');
         }
-        history.replaceState(window.history.state, '', url);
+        return url;
     }
 
+    /** Makes the URL match the view, without a history entry. */
+    private _writeViewToUrl() {
+        if (this.preview || !this.isConnected || this._isViewInUrl() === this._electricityView) return;
+        history.replaceState(window.history.state, '', this._getViewUrl());
+    }
+
+    /** Goes back over the entries of what the card has open in the electricity view. */
     private _showNormalPlan() {
         this._flushHass();
-        this._leaveHistoryEntries();
-        this._electricityView = false;
-        this._leaveRoomDetail();
-    }
-
-    /** Goes back over the entries of what the card has open; call it before closing that. */
-    private _leaveHistoryEntries() {
-        const opened = this._electricityRooms.map(({ entry }) => entry);
-        if (this._currentView !== 'overview') opened.push(this._detailEntry);
-        if (this._currentView === 'entities') opened.push(this._detailEntry + 1);
-        opened.reverse();
         // Only the entries on top: over them, or between them, can be those of another plan card
+        const opened = this._openedEntries;
         const cardEntries = window.history.state?.cardEntries ?? 0;
         let entries = 0;
         while (entries < cardEntries && opened[entries] === cardEntries - entries) entries++;
+
+        this._electricityView = false;
+        this._leaveRoomDetail();
+        if (this._isEditMode()) return;
         // Without an entry of the card nothing is left: go(0) would reload the page
-        if (!this._isEditMode() && entries > 0) {
+        if (entries > 0) {
+            this._isLeavingView = true;
             history.go(-entries);
+        } else {
+            this._writeViewToUrl();
         }
     }
 
-    /** The selection when the open place lists it in a new panel. */
-    private _keepSelection(selection: ElectricitySelection): ElectricitySelection | undefined {
-        return keepSelection(this._electricity!, this._hass!, this.config!, selection, this._electricityEntry?.place);
+    /** The `cardEntries` of what the card has open in the electricity view, the last opened first. */
+    private get _openedEntries(): number[] {
+        const opened = [this._viewEntry];
+        if (this._currentView !== 'overview') opened.unshift(this._detailEntry);
+        if (this._currentView === 'entities') opened.unshift(this._detailEntry + 1);
+        return opened;
+    }
+
+    /** Clears the selection when a new panel, or one with another config, doesn't list it. */
+    private _keepSelection() {
+        this._selection = this._selection && keepSelection(this._electricity!, this._hass!, this.config!, this._selection);
     }
 
     private _selectInPanel = (selection: ElectricitySelection | undefined) => {
         this._selection = selection;
     };
 
-    private get _electricityEntry(): { place: ElectricityPlace; entry: number } | undefined {
-        return this._electricityRooms[this._electricityRooms.length - 1];
-    }
-
     /** The room open in the electricity panel; none for the power shared between rooms. */
     private get _electricityRoomIndex(): number | undefined {
-        const place = this._electricityEntry?.place;
+        const place = this._selection?.list === 'rooms' ? this._selection.place : undefined;
         return place === 'shared' ? undefined : place;
     }
 
-    /** Opens a room, or the power shared between rooms, in the electricity panel; the open one closes. */
-    private _openElectricityRoom = (place: ElectricityPlace) => {
-        if (place === this._electricityEntry?.place) {
-            this._closeElectricityRoom();
-            return;
-        }
+    /** A tap on a room in the plan opens it in the panel's normal list, a second one closes it. */
+    private _tapElectricityRoom(index: number) {
         this._flushHass();
-        this._pushHistory('electricity-room');
-        this._addElectricityRoom(place);
-    };
-
-    private _closeElectricityRoom = () => {
-        this._flushHass();
-        this._leaveHistoryEntries();
-        this._electricityRooms = [];
-    };
-
-    /** Adds the place that the current history entry belongs to; without history, in edit mode, it replaces the open one. */
-    private _addElectricityRoom(place: ElectricityPlace) {
-        const { cardEntries: entry = 0 } = window.history.state ?? {};
-        // After another view of the dashboard the card is shown again with its rooms, but their entries are no longer under this one
-        const previous = this._isEditMode() ? [] : this._electricityRooms.map((room) => ({ ...room, entry: Math.min(room.entry, entry - 1) }));
-        this._electricityRooms = [...previous, { place, entry }];
+        const wasSearching = this.renderRoot.querySelector<ElectricityPanel>('electricity-panel-shp')?.endSearch();
+        const isOpen = this._electricityRoomIndex === index && !wasSearching;
+        this._selection = isOpen ? undefined : { list: 'rooms', place: index, type: 'room' };
     }
 
     /** The room's power: from the model in the electricity view, else only this room's sum. None without the switch. */
@@ -782,10 +771,9 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     }
 
     private _returnToNormalPlan = () => {
-        // A Home Assistant dialog open over a room has its own history entry on top of the room's
-        const isRoomOpen = this._currentView !== 'overview' || this._electricityEntry !== undefined;
-        const isRoomCovered = isRoomOpen && !!window.history.state?.dialog;
-        if (this._isBeingEdited() || isRoomCovered) {
+        // A Home Assistant dialog, or a room of another plan card, has its own history entry on top of this card's
+        const { dialog, cardEntries = 0 } = window.history.state ?? {};
+        if (this._isBeingEdited() || dialog || cardEntries !== this._openedEntries[0]) {
             this._restartReturnTimer();
             return;
         }
@@ -799,7 +787,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         const room = this.config!.rooms[roomIndex];
         // In the electricity view only the dashboard rooms, which stay as they are, open their own view
         if (this._electricityView && !room.show_as_dashboard) {
-            this._openElectricityRoom(roomIndex);
+            this._tapElectricityRoom(roomIndex);
             return;
         }
 
@@ -817,11 +805,11 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     }
 
     /** The card's entries know how many of them are open, so that they can be left at once. */
-    private _pushHistory(view: 'electricity-room' | 'room-detail' | 'room-entities') {
+    private _pushHistory(view: 'electricity' | 'room-detail' | 'room-entities', url: string | URL = '') {
         // Only use history API when not in edit mode to avoid conflicts
         if (this._isEditMode()) return;
         const { cardEntries = 0 } = window.history.state ?? {};
-        history.pushState({ view, cardEntries: cardEntries + 1 }, '', '');
+        history.pushState({ view, cardEntries: cardEntries + 1 }, '', url);
     }
 
     private _navigateToView(detailView: string) {
@@ -858,10 +846,8 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
 
     private _openEntitiesView() {
         this._flushHass();
-        // They take the place of the panel too, and Back builds a new one, without a search and folded
-        if (this._selection) {
-            this._selection = this._keepSelection(this._selection);
-        }
+        // They take the place of the panel too, and Back builds a new one, without a search
+        this._keepSelection();
         this._currentView = 'entities';
         this._pushHistory('room-entities');
         this.requestUpdate();
@@ -878,7 +864,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     }
 
     private _handlePopState = (event: PopStateEvent) => {
-        this._helmanEntityId = undefined;
+        // Helman's detail keeps its own entries, and closes by itself
         this._doorWindowDetail = undefined;
 
         // Don't interfere with edit mode history handling
@@ -907,15 +893,14 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
             }
         }
 
-        // Going back from a room in the electricity panel -> the one opened before it, or the house
-        const rooms = this._electricityRooms.filter(({ entry }) => entry <= (currentState?.cardEntries ?? 0));
-        if (rooms.length < this._electricityRooms.length) {
-            this._electricityRooms = rooms;
-        }
-
-        // An entry from before the switch has the URL of the other view; on another page the URL isn't the card's
-        if (window.location.pathname === this._urlPath) {
+        // On another page the URL isn't the card's
+        if (window.location.pathname !== this._urlPath) return;
+        if (this._isLeavingView) {
+            // The entry of a link has the parameter too
+            this._isLeavingView = false;
             this._writeViewToUrl();
+        } else {
+            this._syncViewWithUrl();
         }
     };
 

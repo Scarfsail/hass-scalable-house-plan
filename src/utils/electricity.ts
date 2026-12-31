@@ -41,6 +41,12 @@ const POWERED_DOMAINS = ["light", "switch", "fan", "climate", "media_player"];
 
 type States = HomeAssistant["states"];
 
+/** The part of the card's config with the rooms. */
+interface RoomsConfig {
+    rooms: Room[];
+    element_defaults?: ElementDefaultConfig[];
+}
+
 export interface PowerTotal {
     power: number;
     /** More than half of it is Helman's estimate. */
@@ -115,7 +121,7 @@ export type DeviceNote =
     | { type: "rooms"; areaIds: string[] }
     | { type: "feeds"; roomCount: number };
 
-/** A row of the tree, with what is under it. */
+/** A device's row, with what is under it. */
 export interface DeviceNode {
     device: ElectricityDevice;
     status: DeviceStatus;
@@ -124,66 +130,51 @@ export interface DeviceNode {
     whole?: PowerTotal;
     notes: DeviceNote[];
     children: DeviceNode[];
-    /** The rows directly under it, also while they are not listed. The devices of other rooms are none. */
+    /** The rows directly under it, also while they are not listed. */
     count: number;
-    /** What it reads beyond the devices under it. */
-    otherThings?: {
-        power: PowerTotal;
-        /** Whether it counts in the open place; in the house everything does. */
-        isCountedHere: boolean;
-        /** The area it counts in, or `null` for none. */
-        areaId: string | null;
-    };
-    /** The devices under it that are not in this room. */
-    elsewhere?: { nodes: DeviceNode[]; roomCount: number };
+    /** What it reads beyond the devices under it, with the area that counts in, or `null` for none. In a room only what counts there. */
+    otherThings?: { power: PowerTotal; areaId: string | null };
 }
 
-export interface TreeSection {
-    heading: BoxReading | "no_box" | "not_in_helman";
-    /** The open place's part of what a box as the heading uses. */
-    roomPart?: PowerTotal;
-    nodes: DeviceNode[];
-    /** The rows directly under the heading, also while a box doesn't list them. */
-    count: number;
-}
-
-/** What the panel shows instead of the house: a room by its index, or the power shared between rooms. */
+/** What the rooms list opens: a room by its index, or the power shared between rooms. */
 export type ElectricityPlace = number | "shared";
 
-export interface RoomTree {
-    sections: TreeSection[];
-    /** The boxes in the room. */
-    boxes: BoxReading[];
+/** What is in a room or in the shared power. */
+export interface PlaceTree {
+    nodes: DeviceNode[];
+    /** Placed in the room, but Helman doesn't know them. */
+    unknown: DeviceNode[];
 }
 
-/** The lists of the panel. The same device or box can be in several at once, a box in the tree is a heading. */
-export type ElectricityList = "tree" | "boxes";
-
-/** The selected row, and the list it was tapped in. */
-export interface ElectricitySelection {
-    type: "device" | "box";
-    id: string;
-    list: ElectricityList;
+/** The outermost row of a list, with the rows it lists while it is open. */
+export interface TreeSection {
+    heading: { place: ElectricityPlace } | BoxReading | "no_box";
+    nodes: DeviceNode[];
+    /** In a room, below the others. */
+    unknown?: DeviceNode[];
+    /** The rows directly under the heading, also while they are not listed. */
+    count: number;
 }
 
-/** What a search has found by its name, whatever is selected. */
+/** The lists of the panel. The same device can be in both. */
+export type ElectricityList = "rooms" | "boxes";
+
+/** The selected row, and the list it was tapped in; in the rooms also the place it is in, which is open. */
+export type ElectricitySelection =
+    | { list: "rooms"; place: ElectricityPlace; type: "room" }
+    | { list: "rooms"; place: ElectricityPlace; type: "device"; id: string }
+    | { list: "boxes"; type: "device" | "box"; id: string };
+
+/** What a search has found by its name in the whole house, whatever is selected. */
 export interface ElectricityMatches {
-    /** Ids of the devices found in the open place. */
-    placeDevices: ReadonlySet<string>;
-    /** Ids of the other devices, found in the rest of the house. */
-    restDevices: ReadonlySet<string>;
-    /** Ids of the boxes, always found in the rest. */
+    /** Ids of the devices. */
+    devices: ReadonlySet<string>;
+    /** Ids of the boxes. */
     boxes: ReadonlySet<string>;
-    /** Indexes of the rooms without the open one, the largest consumer first. */
+    /** Indexes of the rooms, the largest consumer first. */
     rooms: number[];
     /** Finds the parts of a name to highlight. */
     match: NameMatch;
-}
-
-/** The rows of a search: the open place's part of them, and the rest of the house. */
-export interface FoundSections {
-    place: TreeSection[];
-    rest: TreeSection[];
 }
 
 /** A line from a box to another one, to a room or to the selected device, in the picture's pixels. */
@@ -252,66 +243,73 @@ export function computeElectricity(tree: ElectricityTree, states: States, rooms:
     };
 }
 
-/** One room's devices from the distribution box down, and the boxes in the room. */
-export function computeRoomTree(model: ElectricityModel, hass: HomeAssistant, room: Room, elementDefaults?: ElementDefaultConfig[]): RoomTree {
+/** One room's devices with everything above them, the largest part first. */
+export function computeRoomTree(model: ElectricityModel, hass: HomeAssistant, room: Room, elementDefaults?: ElementDefaultConfig[]): PlaceTree {
     const placedEntityIds = getRoomEntityIds(hass, room, elementDefaults);
     const isInRoom = ({ device }: DeviceReading) =>
         device.areaIds.includes(room.area!) || device.entityIds.some((id) => placedEntityIds.has(id));
-    const sections = getTreeSections(model, isInRoom, {
-        isCountedHere: ({ device }) => device.countedAreaId === room.area,
-        partOf: room.area ? "livePower" : undefined,
-    });
-    const unknown = readUnknownDevices(model, hass, placedEntityIds).map((reading) => createNode(model, reading));
-    if (unknown.length > 0) sections.push({ heading: "not_in_helman", nodes: unknown, count: unknown.length });
-    return { sections, boxes: model.boxes.filter(({ box }) => box.areaId !== null && box.areaId === room.area) };
+    return {
+        nodes: getPlaceNodes(model, isInRoom, {
+            // Nothing counts in a room without an area
+            isCountedHere: ({ device }) => device.countedAreaId === room.area,
+            partOf: room.area ? "livePower" : undefined,
+        }),
+        unknown: readUnknownDevices(model, hass, placedEntityIds).map((reading) => createNode(model, reading)),
+    };
 }
 
 /** The devices shared between rooms with everything above them, and the part of their power that counts as shared. */
-export function computeSharedTree(model: ElectricityModel): RoomTree {
+export function computeSharedTree(model: ElectricityModel): PlaceTree {
     const shared = new Set(model.shared.devices);
     const isShared = (reading: DeviceReading) => shared.has(reading);
     // The own power, as in the total of the shared devices
-    return { sections: getTreeSections(model, isShared, { isCountedHere: isShared, partOf: "ownPower", withRooms: true }), boxes: [] };
+    return { nodes: getPlaceNodes(model, isShared, { isCountedHere: isShared, partOf: "ownPower", withRooms: true }), unknown: [] };
 }
 
-/** The tree of what is open in the panel. */
-export function computePlaceTree(
-    model: ElectricityModel,
-    hass: HomeAssistant,
-    { rooms, element_defaults }: { rooms: Room[]; element_defaults?: ElementDefaultConfig[] },
-    place: ElectricityPlace,
-): RoomTree {
+function computePlaceTree(model: ElectricityModel, hass: HomeAssistant, { rooms, element_defaults }: RoomsConfig, place: ElectricityPlace): PlaceTree {
     return place === "shared" ? computeSharedTree(model) : computeRoomTree(model, hass, rooms[place], element_defaults);
 }
 
 // Computed once for a room object: a change in Helman or in the registry may need a page refresh
 const roomCounts = new WeakMap<Room, number>();
 
-/** How many rows are on the first level of the room's tree, over all boxes. */
+/** How many rows are on the first level of the room. */
 export function getRoomCount(model: ElectricityModel, hass: HomeAssistant, room: Room, elementDefaults?: ElementDefaultConfig[]): number {
     let count = roomCounts.get(room);
     if (count === undefined) {
-        count = countRows(computeRoomTree(model, hass, room, elementDefaults));
+        const { nodes, unknown } = computeRoomTree(model, hass, room, elementDefaults);
+        count = nodes.length + unknown.length;
         roomCounts.set(room, count);
     }
     return count;
 }
 
-/** The rows on the first level of a tree. */
-export function countRows({ sections }: RoomTree): number {
-    return sections.reduce((total, { count }) => total + count, 0);
+/** The rooms and the shared power as sections, with everything in the one that is selected or that a selected device is in. */
+export function getPlaceSections(
+    model: ElectricityModel,
+    hass: HomeAssistant,
+    config: RoomsConfig,
+    places: ElectricityPlace[],
+    selection?: ElectricitySelection,
+): TreeSection[] {
+    const openPlace = selection?.list === "rooms" ? selection.place : undefined;
+    return places.map((place) => ({
+        heading: { place },
+        ...(place === openPlace ? computePlaceTree(model, hass, config, place) : { nodes: [] }),
+        count: place === "shared" ? computeSharedTree(model).nodes.length : getRoomCount(model, hass, config.rooms[place], config.element_defaults),
+    }));
 }
 
 /**
  * The boxes with their devices from all rooms under the one that is selected in this list, or that a selected device is in.
  * Everything under the breaker or other device on the way to the selected one is listed too.
  */
-export function getBoxSections(model: ElectricityModel, boxes: BoxReading[], selection?: ElectricitySelection): TreeSection[] {
+export function getBoxSections(model: ElectricityModel, selection?: ElectricitySelection): TreeSection[] {
     const { type, id } = selection?.list === "boxes" ? selection : {};
     const way = type === "device" ? getWay(model, id!) : [];
     const openId = type === "device" ? way[0]?.device.boxId : id;
     const topLevel = getTopLevel(model);
-    return boxes.map((heading) => {
+    return model.boxes.map((heading) => {
         const inBox = topLevel.filter(({ device }) => device.boxId === heading.box.id);
         return {
             heading,
@@ -322,28 +320,40 @@ export function getBoxSections(model: ElectricityModel, boxes: BoxReading[], sel
     });
 }
 
-/** One level up from the selection, in the same list: the device it hangs on, else its box. */
-export function getSelectionAbove(model: ElectricityModel, { type, id, list }: ElectricitySelection): ElectricitySelection | undefined {
-    const reading = type === "device" ? model.devices.find(({ device }) => device.id === id) : undefined;
-    if (reading?.parent) return { type: "device", id: reading.parent.device.id, list };
-    return reading?.device.boxId ? { type: "box", id: reading.device.boxId, list } : undefined;
+/** One level up from the selection, in the same list: the device it hangs on, else its room or its box; none from these. */
+export function getSelectionAbove(model: ElectricityModel, selection: ElectricitySelection): ElectricitySelection | undefined {
+    if (selection.type !== "device") return undefined;
+    const reading = model.devices.find(({ device }) => device.id === selection.id);
+    if (reading?.parent) return { ...selection, id: reading.parent.device.id };
+    if (selection.list === "rooms") return { list: "rooms", place: selection.place, type: "room" };
+    return reading?.device.boxId ? { list: "boxes", type: "box", id: reading.device.boxId } : undefined;
 }
 
-/** The selection in another place, or without one in the house; `undefined` when that doesn't list the device or box at once. */
+/**
+ * The selection when its list can show it, else `undefined`: the normal list, or the result of a search. That has a room
+ * by its own name, and a device from a room that it doesn't have under its box.
+ */
 export function keepSelection(
     model: ElectricityModel,
     hass: HomeAssistant,
-    config: { rooms: Room[]; element_defaults?: ElementDefaultConfig[] },
-    { type, id }: ElectricitySelection,
-    place?: ElectricityPlace,
+    config: RoomsConfig,
+    selection: ElectricitySelection,
+    matches?: ElectricityMatches,
 ): ElectricitySelection | undefined {
-    const { sections, boxes }: RoomTree = place === undefined ? { sections: [], boxes: model.boxes } : computePlaceTree(model, hass, config, place);
-    const isListed = (node: DeviceNode): boolean => node.device.id === id || node.children.some(isListed);
-    if (sections.some(({ heading, nodes }) => type === "device" ? nodes.some(isListed) : typeof heading === "object" && heading.box.id === id)) {
-        return { type, id, list: "tree" };
+    if (selection.list === "rooms") {
+        const { place } = selection;
+        const isPlaceListed = place === "shared" ? !matches && model.shared.devices.length > 0
+            : matches ? matches.rooms.includes(place) : place < config.rooms.length;
+        if (selection.type === "room") return isPlaceListed ? selection : undefined;
+        const isListed = ({ device, children }: DeviceNode): boolean => device.id === selection.id || children.some(isListed);
+        const tree = isPlaceListed ? computePlaceTree(model, hass, config, place) : undefined;
+        if (tree && [...tree.nodes, ...tree.unknown].some(isListed)) return selection;
+        return matches?.devices.has(selection.id) ? { list: "boxes", type: "device", id: selection.id } : undefined;
     }
+    const { type, id } = selection;
+    if (matches) return (type === "box" ? matches.boxes : matches.devices).has(id) ? selection : undefined;
     const boxId = type === "box" ? id : model.devices.find(({ device }) => device.id === id)?.device.boxId;
-    return boxes.some(({ box }) => box.id === boxId) ? { type, id, list: "boxes" } : undefined;
+    return model.boxes.some(({ box }) => box.id === boxId) ? selection : undefined;
 }
 
 /** Indexes of the rooms that use power, or of the listed ones, the largest consumer first. */
@@ -352,57 +362,60 @@ export function getRoomsByPower({ rooms }: ElectricityModel, isListed?: (index: 
     return [...rooms.keys()].filter(isListed ?? ((index) => power(index) >= USING_FROM_W)).sort((a, b) => power(b) - power(a));
 }
 
+/** Indexes of the other rooms: those without any power first, then as in the config. */
+export function getRoomsWithoutUse(model: ElectricityModel): number[] {
+    const using = new Set(getRoomsByPower(model));
+    const rank = (index: number) => isWithoutPower(model.rooms[index]) ? 0 : 1;
+    return [...model.rooms.keys()].filter((index) => !using.has(index)).sort((a, b) => rank(a) - rank(b));
+}
+
+/** All of the room's breakers are off. */
+export function isWithoutPower(room: RoomElectricity | undefined): boolean {
+    return !!room?.withoutPower.includes("everything");
+}
+
 /**
  * What the text finds in the names of the devices, boxes and rooms, or `undefined` without a word in it.
- * Close spellings count only when nothing matches exactly. A device of the open place's tree isn't found again in the rest.
+ * Close spellings count only when nothing matches exactly.
  */
-export function searchElectricity(
-    model: ElectricityModel,
-    hass: HomeAssistant,
-    { rooms }: { rooms: Room[] },
-    text: string,
-    place?: ElectricityPlace,
-    tree?: RoomTree,
-): ElectricityMatches | undefined {
+export function searchElectricity(model: ElectricityModel, hass: HomeAssistant, { rooms }: RoomsConfig, text: string): ElectricityMatches | undefined {
     if (wordsOf(text).length === 0) return undefined;
-    const getDevices = (nodes: DeviceNode[]): ElectricityDevice[] => nodes.flatMap(({ device, children }) => [device, ...getDevices(children)]);
-    const placeDevices = getDevices(tree?.sections.flatMap(({ nodes }) => nodes) ?? []);
     const search = (isClose: boolean): ElectricityMatches => {
         const match: NameMatch = (name) => matchName(text, name, isClose);
-        const getFoundIds = (devices: ElectricityDevice[]) => devices.filter(({ name }) => match(name)).map(({ id }) => id);
-        const foundInPlace = new Set(getFoundIds(placeDevices));
         return {
-            placeDevices: foundInPlace,
-            restDevices: new Set(getFoundIds(model.devices.map(({ device }) => device)).filter((id) => !foundInPlace.has(id))),
+            devices: new Set(model.devices.filter(({ device }) => match(device.name)).map(({ device }) => device.id)),
             boxes: new Set(model.boxes.filter(({ box }) => match(box.displayName)).map(({ box }) => box.id)),
-            rooms: getRoomsByPower(model, (index) => index !== place && match(getRoomName(hass, rooms[index])) !== null),
+            rooms: getRoomsByPower(model, (index) => match(getRoomName(hass, rooms[index])) !== null),
             match,
         };
     };
     const exact = search(false);
-    const isFound = exact.placeDevices.size + exact.restDevices.size + exact.boxes.size + exact.rooms.length > 0;
-    return isFound ? exact : search(true);
+    return exact.devices.size + exact.boxes.size + exact.rooms.length > 0 ? exact : search(true);
 }
 
-/** The matches with everything above them, and what the selection lists besides. The number of rows under a row stays that of all of them. */
-export function getFoundSections(model: ElectricityModel, matches: ElectricityMatches, tree?: RoomTree, selection?: ElectricitySelection): FoundSections {
-    const rest = getTreeSections(model, () => true, { isCountedHere: () => true, withRooms: true, withEmptyBoxes: true });
-    const getSelected = (list: ElectricityList) => selection?.list === list ? selection : undefined;
-    return {
-        place: cutToMatches(tree?.sections ?? [], matches.placeDevices, new Set(), getSelected("tree")),
-        rest: cutToMatches(rest, matches.restDevices, matches.boxes, getSelected("boxes")),
+/**
+ * The matching boxes and devices with everything above them, and what the selection lists besides. The number of rows
+ * under a row stays that of all of them.
+ */
+export function getFoundSections(model: ElectricityModel, matches: ElectricityMatches, selection?: ElectricitySelection): TreeSection[] {
+    const { type, id } = selection?.list === "boxes" ? selection : {};
+    const [deviceId, boxId] = [type === "device" ? id : undefined, type === "box" ? id : undefined];
+    const hasSelection = ({ device, children }: DeviceNode): boolean => device.id === deviceId || children.some(hasSelection);
+    // A selected row that is no match is listed only with everything on its breaker
+    const isUnfound = deviceId !== undefined && !matches.devices.has(deviceId);
+    const cut = (node: DeviceNode, isKept = false): DeviceNode[] => {
+        if (node.device.id === deviceId || (isUnfound && hasSelection(node))) return [node];
+        const children = node.children.flatMap((child) => cut(child));
+        return isKept || matches.devices.has(node.device.id) || children.length > 0 ? [{ ...node, children, otherThings: undefined }] : [];
     };
-}
-
-/** The selection after a change of the text: in the part of the result that has found it, or `undefined` when its own name doesn't match. */
-export function keepFoundSelection(
-    { placeDevices, restDevices, boxes }: ElectricityMatches,
-    selection: ElectricitySelection,
-): ElectricitySelection | undefined {
-    const { type, id } = selection;
-    const list: ElectricityList | undefined = type === "device" && placeDevices.has(id) ? "tree"
-        : (type === "device" ? restDevices : boxes).has(id) ? "boxes" : undefined;
-    return list === selection.list ? selection : list && { type, id, list };
+    const topLevel = getTopLevel(model);
+    return [...model.boxes, undefined].flatMap((heading): TreeSection[] => {
+        const inBox = topLevel.filter(({ device }) => model.boxes.find(({ box }) => box.id === device.boxId) === heading);
+        const nodes = inBox.flatMap((reading) =>
+            cut(createNode(model, reading, { withRooms: true, isShown: () => true }), heading !== undefined && heading.box.id === boxId));
+        const isListed = nodes.length > 0 || (heading !== undefined && matches.boxes.has(heading.box.id));
+        return isListed ? [{ heading: heading ?? "no_box", nodes, count: inBox.length }] : [];
+    });
 }
 
 /** Ids of the device and of everything above it. */
@@ -411,17 +424,19 @@ export function getWayIds(model: ElectricityModel, deviceId: string): Set<string
 }
 
 /**
- * What the selected device or box powers and the boxes on the way to it; `undefined` when it is gone.
+ * What the selected device or box powers and the boxes on the way to it; `undefined` for a room, and when it is gone.
  * A device that Helman doesn't know is only in the open room.
  */
 export function computeHighlight(
     model: ElectricityModel,
     hass: HomeAssistant,
-    { rooms, element_defaults }: { rooms: Room[]; element_defaults?: ElementDefaultConfig[] },
+    { rooms, element_defaults }: RoomsConfig,
     limits: number[],
-    { type, id }: ElectricitySelection,
+    selection: ElectricitySelection,
     openRoomIndex?: number,
 ): PlanHighlight | undefined {
+    if (selection.type === "room") return undefined;
+    const { type, id } = selection;
     const labelPoints = rooms.map(({ boundary }) => calculatePolygonLabelPoint(boundary));
     const target = type === "device" ? model.devices.find(({ device }) => device.id === id) : undefined;
     if (type === "device" && !target) {
@@ -552,7 +567,7 @@ export function formatPower({ power, isEstimated }: PowerTotal): string {
 }
 
 /** The whole to name beside its part: none unless the part is below it and both read differently. */
-export function getShownWhole(part: PowerTotal, whole: PowerTotal | null | undefined): PowerTotal | undefined {
+function getShownWhole(part: PowerTotal, whole: PowerTotal | null | undefined): PowerTotal | undefined {
     const format = ({ power }: PowerTotal) => formatPower({ power, isEstimated: false });
     return whole && part.power < whole.power && format(part) !== format(whole) ? whole : undefined;
 }
@@ -663,7 +678,7 @@ function toDevice(hass: HomeAssistant, entityId: string): ElectricityDevice {
 }
 
 interface NodeOptions {
-    /** Which of the devices under it are shown at once, the rest are `elsewhere`. Without it nothing is under the row. */
+    /** Which of the devices under it are listed. Without it nothing is under the row. */
     isShown?: (reading: DeviceReading) => boolean;
     /** What counts in the open place; everything without it. */
     isCountedHere?: (reading: DeviceReading) => boolean;
@@ -673,62 +688,22 @@ interface NodeOptions {
     withRooms?: boolean;
 }
 
-/** Copies of the sections with only the matches of one list, what is above them, and what its selection lists. */
-function cutToMatches(
-    sections: TreeSection[],
-    devices: ReadonlySet<string>,
-    boxes: ReadonlySet<string>,
-    selection: ElectricitySelection | undefined,
-): TreeSection[] {
-    const selectedId = (type: ElectricitySelection["type"]) => selection?.type === type ? selection.id : undefined;
-    const [deviceId, boxId] = [selectedId("device"), selectedId("box")];
-    const hasSelection = ({ device, children, elsewhere }: DeviceNode): boolean =>
-        device.id === deviceId || [...children, ...(elsewhere?.nodes ?? [])].some(hasSelection);
-    // A selected row that is no match is listed only with everything on its breaker
-    const isUnfound = deviceId !== undefined && !devices.has(deviceId);
-    const cut = (node: DeviceNode, isKept = false): DeviceNode[] => {
-        if (node.device.id === deviceId || (isUnfound && hasSelection(node))) return [node];
-        const children = node.children.flatMap((child) => cut(child));
-        return isKept || devices.has(node.device.id) || children.length > 0
-            ? [{ ...node, children, otherThings: undefined, elsewhere: undefined }] : [];
-    };
-    return sections.flatMap((section) => {
-        const id = typeof section.heading === "object" ? section.heading.box.id : undefined;
-        const nodes = section.nodes.flatMap((node) => cut(node, id !== undefined && id === boxId));
-        return nodes.length > 0 || (id !== undefined && boxes.has(id)) ? [{ ...section, nodes }] : [];
-    });
-}
-
-/** The listed devices with everything above them, by box, then those in no box. */
-function getTreeSections(
-    model: ElectricityModel,
-    isListed: (reading: DeviceReading) => boolean,
-    { withEmptyBoxes = false, ...options }: NodeOptions & Required<Pick<NodeOptions, "isCountedHere">> & { withEmptyBoxes?: boolean },
-): TreeSection[] {
+/** The listed devices with everything above them, the largest part first. */
+function getPlaceNodes(model: ElectricityModel, isListed: (reading: DeviceReading) => boolean, options: NodeOptions): DeviceNode[] {
     const isShown = (reading: DeviceReading): boolean => isListed(reading) || reading.children.some(isShown);
-    const boxOf = ({ device }: DeviceReading) => model.boxes.find(({ box }) => box.id === device.boxId);
-
-    const shown = getTopLevel(model).filter(isShown);
-    return [...model.boxes, undefined].map((box): TreeSection => {
-        const nodes = shown.filter((reading) => boxOf(reading) === box).map((reading) => createNode(model, reading, { ...options, isShown }));
-        return {
-            heading: box ?? "no_box",
-            roomPart: box?.total && options.partOf
-                ? sumOwnPower(model.devices.filter((reading) => reading.device.boxId === box.box.id && options.isCountedHere(reading))) : undefined,
-            nodes,
-            count: nodes.length,
-        };
-    }).filter(({ heading, count }) => count > 0 || (withEmptyBoxes && heading !== "no_box"));
+    return model.devices.filter((reading) => !reading.parent && isShown(reading))
+        .map((reading) => createNode(model, reading, { ...options, isShown })).sort(byPower);
 }
 
 function createNode(model: ElectricityModel, reading: DeviceReading, options: NodeOptions = {}): DeviceNode {
     const { device, isOn, ownPower } = reading;
     const { isShown, isCountedHere = () => true, partOf, withRooms = false } = options;
     // A meter behind a cut keeps its old reading
-    const otherPower = reading.children.length > 0 && ownPower !== null && ownPower >= USING_FROM_W && hasPower(reading) ? ownPower : undefined;
+    const hasOtherThings = reading.children.length > 0 && ownPower !== null && ownPower >= USING_FROM_W && hasPower(reading) && isCountedHere(reading);
+    const children = isShown ? reading.children.filter(isShown) : reading.children;
     const node: DeviceNode = {
         device, status: getStatus(reading), isOn, notes: getNotes(model, reading, withRooms), children: [],
-        count: (isShown ? reading.children.filter(isShown) : reading.children).length + (otherPower === undefined ? 0 : 1),
+        count: children.length + (hasOtherThings ? 1 : 0),
     };
     if (!isShown) return node;
 
@@ -741,20 +716,8 @@ function createNode(model: ElectricityModel, reading: DeviceReading, options: No
         if (node.whole || partOf === "ownPower") node.status = toStatus(part);
     }
 
-    const children = [...reading.children].sort(byPower);
-    const elsewhere = children.filter((child) => !isShown(child));
-    node.children = children.filter(isShown).map((child) => createNode(model, child, options));
-    if (otherPower !== undefined) {
-        node.otherThings = {
-            power: { power: otherPower, isEstimated: device.isEstimated }, isCountedHere: isCountedHere(reading), areaId: device.countedAreaId,
-        };
-    }
-    if (elsewhere.length > 0) {
-        node.elsewhere = {
-            nodes: elsewhere.map((child) => createNode(model, child, { isCountedHere, isShown: () => true, withRooms: true })),
-            roomCount: new Set(elsewhere.flatMap((child) => child.device.areaIds)).size,
-        };
-    }
+    node.children = children.map((child) => createNode(model, child, options)).sort(byPower);
+    if (hasOtherThings) node.otherThings = { power: { power: ownPower, isEstimated: device.isEstimated }, areaId: device.countedAreaId };
     return node;
 }
 
@@ -827,8 +790,9 @@ function byCircuit(a: DeviceReading, b: DeviceReading): number {
     return rank(a) - rank(b);
 }
 
-function byPower(a: DeviceReading, b: DeviceReading): number {
-    return (getTotal(b)?.power ?? 0) - (getTotal(a)?.power ?? 0);
+/** By the watts in the rows: a row with a word instead of them is among those that use nothing. */
+function byPower(a: DeviceNode, b: DeviceNode): number {
+    return (b.status.power?.power ?? 0) - (a.status.power?.power ?? 0);
 }
 
 function sumOwnPower(devices: DeviceReading[], key: "ownPower" | "livePower" = "ownPower"): PowerTotal {

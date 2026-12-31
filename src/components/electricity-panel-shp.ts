@@ -2,38 +2,28 @@ import { LitElement, css, html, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import type { HomeAssistant } from "../../types/ha";
 import type { ScalableHousePlanConfig } from "../cards/scalable-house-plan";
-import { getLocalizeFunction, type LocalizeFunction } from "../localize";
-import { getRoomName } from "../utils/area-helpers";
+import { getLocalizeFunction, localizeCount, type LocalizeFunction } from "../localize";
 import {
-    DEFAULT_DEVICE_ICON,
-    computePlaceTree,
-    computeSharedTree,
-    countRows,
     formatPower,
     getBoxSections,
     getFoundSections,
-    getRoomCount,
+    getPlaceSections,
     getRoomsByPower,
-    getShownWhole,
-    keepFoundSelection,
+    getRoomsWithoutUse,
     keepSelection,
     searchElectricity,
-    USING_FROM_W,
-    type BoxReading,
     type ElectricityList,
     type ElectricityMatches,
     type ElectricityModel,
-    type ElectricityPlace,
     type ElectricitySelection,
-    type FoundSections,
-    type RoomTree,
     type TreeSection,
 } from "../utils/electricity";
 import { wordsOf, type NameMatch } from "../utils/name-search";
-import { electricityStyles, renderCount, renderName, renderPower, renderShareLine } from "./electricity-ui";
+import { electricityStyles, renderPower } from "./electricity-ui";
+import type { ElectricityTreeElement } from "./electricity-tree-shp";
 import "./electricity-tree-shp";
 
-/** Beside the plan: the house's rooms by power and its distribution boxes, or the devices of one room or those shared between rooms. */
+/** Beside the plan: the house's rooms by power and its distribution boxes, one of them open with its devices. */
 @customElement("electricity-panel-shp")
 export class ElectricityPanel extends LitElement {
     // Static styles
@@ -58,27 +48,16 @@ export class ElectricityPanel extends LitElement {
             gap: 8px;
             box-sizing: border-box;
             min-height: 60px;
-            /* Keeps a long name off the share line, two lines of it fit in the height */
             padding: 8px 6px;
             background: var(--card-background-color);
         }
 
-        .header .share-line {
-            right: 6px;
-            bottom: 0;
-        }
-
-        .room-name {
-            min-width: 0;
+        /* A long name of the house mode is cut instead of it */
+        .title {
+            flex: none;
             font-size: 18px;
             font-weight: 500;
             line-height: 22px;
-            overflow-wrap: anywhere;
-        }
-
-        /* The house's, without the cross before it: a long name of the house mode is cut instead */
-        .room-name:first-child {
-            flex: none;
         }
 
         /* The free space is after it */
@@ -117,11 +96,6 @@ export class ElectricityPanel extends LitElement {
             white-space: nowrap;
         }
 
-        .close {
-            padding: 8px;
-            --mdc-icon-size: 22px;
-        }
-
         /* While searching: the title and the watts on one small line, and under it only the field */
         .header.searching {
             display: block;
@@ -134,21 +108,13 @@ export class ElectricityPanel extends LitElement {
             margin-bottom: 4px;
         }
 
-        .summary .room-name {
+        .summary .title {
             flex: 1;
-            overflow: hidden;
             font-size: 13px;
             line-height: 18px;
-            text-overflow: ellipsis;
-            white-space: nowrap;
         }
 
-        .summary .power {
-            flex-direction: row;
-            gap: 4px;
-        }
-
-        .summary .power > * {
+        .summary .total {
             color: var(--secondary-text-color);
             font-size: 13px;
             font-weight: 400;
@@ -192,45 +158,33 @@ export class ElectricityPanel extends LitElement {
             overflow-wrap: anywhere;
         }
 
-        .label,
-        .empty {
+        .label {
+            padding: 10px 6px 6px;
             color: var(--secondary-text-color);
             font-size: 13px;
         }
 
-        .list > .label {
-            padding: 10px 6px 6px;
-        }
-
-        .tree {
-            margin-top: 12px;
-        }
-
-        .label + .tree {
-            margin-top: 0;
+        .more {
+            color: var(--secondary-text-color);
         }
     `];
 
     // Private properties
     private _localize!: LocalizeFunction;
-    private _tree?: RoomTree;  // Of the open place, computed when what it depends on changes
     private _matches?: ElectricityMatches;  // Of the search, missing without a word
-    private _found?: FoundSections;  // The rows for `_matches` and the selection
+    private _tapped?: { row: HTMLElement; top: number };  // The row that has changed the selection, and where it was on the screen
 
     // Public properties
     @property({ attribute: false }) public hass!: HomeAssistant;
     @property({ attribute: false }) public electricity!: ElectricityModel;
     @property({ attribute: false }) public config!: ScalableHousePlanConfig;
     @property({ attribute: false }) public limits!: number[];
-    /** What is open; the whole house without it. */
-    @property({ attribute: false }) public place?: ElectricityPlace;
     @property({ attribute: false }) public selection?: ElectricitySelection;
     @property({ attribute: false }) public onSelect!: (selection: ElectricitySelection | undefined) => void;
-    @property({ attribute: false }) public onOpenRoom!: (place: ElectricityPlace) => void;
-    @property({ attribute: false }) public onCloseRoom!: () => void;
 
     // State properties
     @state() private _searchText?: string;  // Missing while the search is closed
+    @state() private _showsAllRooms = false;
 
     constructor() {
         super();
@@ -240,77 +194,60 @@ export class ElectricityPanel extends LitElement {
     // Lifecycle methods
     willUpdate(changedProperties: Map<string, unknown>) {
         this._localize = getLocalizeFunction(this.hass);
-        const isPlaceChanged = ["electricity", "config", "place"].some((key) => changedProperties.has(key));
-        if (isPlaceChanged) {
-            this._tree = this.place === undefined ? undefined : computePlaceTree(this.electricity, this.hass, this.config, this.place);
-        }
-        const isSearchChanged = isPlaceChanged || changedProperties.has("_searchText");
-        if (isSearchChanged) {
+        if (["electricity", "config", "_searchText"].some((key) => changedProperties.has(key))) {
             this._matches = this._search(this._searchText);
-        }
-        if (isSearchChanged || changedProperties.has("selection")) {
-            this._found = this._matches && getFoundSections(this.electricity, this._matches, this._tree, this.selection);
         }
     }
 
     updated(changedProperties: Map<string, unknown>) {
-        // The trees update after the panel and scroll to the selected row, which has to stay clear of the title
-        if (changedProperties.has("selection") || changedProperties.has("_searchText")) {
-            this.style.scrollPaddingTop = `${this.renderRoot.querySelector<HTMLElement>(".header")!.offsetHeight}px`;
-        }
+        const [hadWord, hasWord] = [changedProperties.get("_searchText") as string | undefined, this._searchText]
+            .map((text = "") => wordsOf(text).length > 0);
+        const isTextChanged = changedProperties.has("_searchText");
         // Another text has another list; without a word in it the normal list stays as it is
-        const texts = [changedProperties.get("_searchText") as string | undefined, this._searchText];
-        if (changedProperties.has("_searchText") && texts.some((text = "") => wordsOf(text).length > 0)) {
+        if (isTextChanged && (hadWord || hasWord)) {
             this.scrollTop = 0;
         }
+        if (changedProperties.has("selection") || (isTextChanged && hadWord !== hasWord)) {
+            this._showSelection();
+        }
+    }
+
+    /** Returns to the normal lists; whether there was a search. */
+    public endSearch(): boolean {
+        const isSearching = this._searchText !== undefined;
+        this._searchText = undefined;
+        return isSearching;
     }
 
     // Render method
     render() {
-        // The normal lists are hidden and not removed while there is a result: only they know which of their rows are unfolded
         return html`
             ${this._renderHeader()}
-            <div ?hidden=${this._found !== undefined}>${this._tree ? this._renderPlace(this._tree) : this._renderHouse()}</div>
-            ${this._found ? this._renderFound(this._found, this._matches!) : nothing}
+            ${this._matches ? this._renderFound(this._matches) : this._renderHouse()}
         `;
     }
 
     // Private helper methods
     private _renderHeader() {
-        const { place, electricity } = this;
-        const total = place === undefined ? electricity.house
-            : place === "shared" ? electricity.shared.total : electricity.rooms[place]?.total;
-        const power = total ? renderPower(formatPower(total), getShownWhole(total, electricity.house), this._localize, "total") : nothing;
-        const title = html`<div class="room-name">${this._getPlaceName()}</div>`;
+        const { house } = this.electricity;
+        const total = house ? renderPower(formatPower(house), undefined, this._localize, "total") : nothing;
+        const title = html`<div class="title">${this._localize("electricity.house")}</div>`;
         if (this._searchText !== undefined) {
             return html`
                 <div class="header searching">
-                    <div class="summary">${title}${power}</div>
+                    <div class="summary">${title}${total}</div>
                     ${this._renderSearchField(this._searchText)}
                 </div>
             `;
         }
-        const searchButton = html`
-            <button class="search-open" title=${this._localize("electricity.search")} @click=${() => this._setSearch("", "input")}>
-                <ha-icon icon="mdi:magnify"></ha-icon>
-            </button>
-        `;
         return html`
             <div class="header">
-                ${place === undefined ? html`
-                    ${title}
-                    ${searchButton}
-                    ${this._renderHouseMode()}
-                    ${power}
-                ` : html`
-                    <button class="close" title=${this._localize("electricity.show_house")} @click=${this.onCloseRoom}>
-                        <ha-icon icon="mdi:close"></ha-icon>
-                    </button>
-                    ${title}
-                    ${searchButton}
-                    ${power}
-                    ${total ? renderShareLine(total, null, electricity.house, this.limits) : nothing}
-                `}
+                ${title}
+                <button class="search-open" title=${this._localize("electricity.search")} @click=${() => this._setSearch("", "input")}>
+                    <ha-icon icon="mdi:magnify"></ha-icon>
+                </button>
+                ${this._renderHouseMode()}
+                ${total}
             </div>
         `;
     }
@@ -336,17 +273,17 @@ export class ElectricityPanel extends LitElement {
         `;
     }
 
-    /** What the search lists instead of the normal lists: the matches in the open place, the rooms, and the rest of the house. */
-    private _renderFound({ place, rest }: FoundSections, { rooms, match }: ElectricityMatches) {
-        if (place.length + rooms.length + rest.length === 0) {
+    /** What the search lists instead of the normal lists: the rooms, and the boxes with their devices. */
+    private _renderFound(matches: ElectricityMatches) {
+        const { rooms, match } = matches;
+        const boxes = getFoundSections(this.electricity, matches, this.selection);
+        if (rooms.length + boxes.length === 0) {
             return html`<div class="no-match">${this._localize("electricity.search_none").replace("{text}", () => this._searchText!.trim())}</div>`;
         }
         return html`
             <div class="found">
-                ${place.length > 0 ? this._renderList(this._getPlaceName(), this._renderTree("tree", place, match)) : nothing}
-                ${rooms.length > 0 ? this._renderList(this._localize("electricity.rooms_by_power"), rooms.map((index) => this._renderRoom(index, match))) : nothing}
-                ${rest.length > 0 ? this._renderList(
-                    this._localize(this.place === undefined ? "electricity.boxes" : "electricity.rest_of_house"), this._renderTree("boxes", rest, match)) : nothing}
+                ${this._renderList("rooms", getPlaceSections(this.electricity, this.hass, this.config, rooms, this.selection), match)}
+                ${this._renderList("boxes", boxes, match)}
             </div>
         `;
     }
@@ -374,98 +311,80 @@ export class ElectricityPanel extends LitElement {
         `;
     }
 
+    /** The rooms that use power, the shared power, and the other rooms: all of them, or only the open one. */
     private _renderHouse() {
-        const { shared, boxes } = this.electricity;
+        const others = getRoomsWithoutUse(this.electricity);
+        const isOpen = (index: number) => this.selection?.list === "rooms" && this.selection.place === index;
+        const listed = this._showsAllRooms ? others : others.filter(isOpen);
+        const places = [...getRoomsByPower(this.electricity), ...(this.electricity.shared.devices.length > 0 ? ["shared" as const] : []), ...listed];
+        const hiddenCount = others.length - listed.length;
         return html`
-            ${this._renderList(this._localize("electricity.rooms_by_power"), html`
-                ${getRoomsByPower(this.electricity).map((index) => this._renderRoom(index))}
-                ${shared.devices.length > 0 ? html`
-                    <button class="row shared ${shared.total.power >= USING_FROM_W ? "using" : ""}" @click=${() => this.onOpenRoom("shared")}>
-                        <span class="icon">
-                            <ha-icon icon="mdi:share-variant-outline"></ha-icon>
-                            ${renderCount(countRows(computeSharedTree(this.electricity)))}
-                        </span>
-                        <span class="text">${this._localize("electricity.shared")}</span>
-                        <span class="value">${formatPower(shared.total)}</span>
-                        ${renderShareLine(shared.total, null, this.electricity.house, this.limits)}
-                    </button>
-                ` : nothing}
-            `)}
-            ${this._renderBoxes("electricity.boxes", boxes)}
+            ${this._renderList("rooms", getPlaceSections(this.electricity, this.hass, this.config, places, this.selection), undefined,
+                hiddenCount > 0 || (this._showsAllRooms && others.length > 0) ? this._renderMore(hiddenCount) : nothing)}
+            ${this._renderList("boxes", getBoxSections(this.electricity, this.selection))}
         `;
     }
 
-    /** A search lists also a room that uses nothing, or has no area and so no watts. */
-    private _renderRoom(index: number, match?: NameMatch) {
-        const { total, largest } = this.electricity.rooms[index] ?? {};
-        const room = this.config.rooms[index];
+    /** The line that lists the rooms without use, and hides them again. */
+    private _renderMore(hiddenCount: number) {
         return html`
-            <button class="row room ${total && total.power >= USING_FROM_W ? "using on" : ""}" data-room-index=${index} @click=${() => this.onOpenRoom(index)}>
-                <span class="icon">
-                    <ha-icon icon=${largest?.device.icon ?? DEFAULT_DEVICE_ICON}></ha-icon>
-                    ${renderCount(getRoomCount(this.electricity, this.hass, room, this.config.element_defaults))}
-                </span>
-                <span class="text">${renderName(getRoomName(this.hass, room), match)}</span>
-                ${total ? html`<span class="value">${formatPower(total)}</span>` : nothing}
-                ${renderShareLine(total ?? null, null, this.electricity.house, this.limits)}
+            <button class="row more" aria-expanded=${this._showsAllRooms} @click=${() => { this._showsAllRooms = !this._showsAllRooms; }}>
+                <ha-icon icon=${this._showsAllRooms ? "mdi:chevron-up" : "mdi:chevron-down"}></ha-icon>
+                <span>${this._showsAllRooms ? this._localize("electricity.fewer_rooms") : localizeCount(this._localize, "electricity.more_rooms", hiddenCount)}</span>
             </button>
         `;
     }
 
-    private _renderPlace({ sections, boxes }: RoomTree) {
-        return html`
-            ${sections.length > 0 ? this._renderTree("tree", sections) : html`<div class="empty">${this._localize("electricity.no_devices")}</div>`}
-            ${this._renderBoxes("electricity.boxes_in_room", boxes)}
-        `;
-    }
-
-    private _renderBoxes(title: string, boxes: BoxReading[]) {
-        return boxes.length === 0 ? nothing
-            : this._renderList(this._localize(title), this._renderTree("boxes", getBoxSections(this.electricity, boxes, this.selection)));
-    }
-
-    private _renderList(title: string, rows: unknown) {
+    private _renderList(list: ElectricityList, sections: TreeSection[], match?: NameMatch, more: unknown = nothing) {
+        if (sections.length === 0 && more === nothing) return nothing;
         return html`
             <div class="list">
-                <div class="label">${title}</div>
-                ${rows}
+                <div class="label">${this._localize(list === "rooms" ? "electricity.rooms_by_power" : "electricity.boxes")}</div>
+                <electricity-tree-shp
+                    class=${list}
+                    .hass=${this.hass}
+                    .electricity=${this.electricity}
+                    .limits=${this.limits}
+                    .rooms=${this.config.rooms}
+                    .sections=${sections}
+                    .list=${list}
+                    .selection=${this.selection}
+                    .onSelect=${this._select}
+                    .match=${match}
+                ></electricity-tree-shp>
+                ${more}
             </div>
         `;
     }
 
-    private _renderTree(list: ElectricityList, sections: TreeSection[], match?: NameMatch) {
-        return html`
-            <electricity-tree-shp
-                class=${list}
-                .hass=${this.hass}
-                .electricity=${this.electricity}
-                .limits=${this.limits}
-                .sections=${sections}
-                .list=${list}
-                .selection=${this.selection}
-                .onSelect=${this.onSelect}
-                .match=${match}
-            ></electricity-tree-shp>
-        `;
-    }
+    private _select = (selection: ElectricitySelection | undefined, row: HTMLElement) => {
+        this._tapped = { row, top: row.getBoundingClientRect().top };
+        this.onSelect(selection);
+    };
 
-    private _getPlaceName(): string {
-        if (this.place === undefined) return this._localize("electricity.house");
-        return this.place === "shared" ? this._localize("electricity.shared") : getRoomName(this.hass, this.config.rooms[this.place]);
+    /** Keeps the tapped row under the finger when something above it has closed, then shows what the tap has opened. */
+    private async _showSelection() {
+        const tapped = this._tapped;
+        this._tapped = undefined;
+        const trees = [...this.renderRoot.querySelectorAll<ElectricityTreeElement>("electricity-tree-shp")];
+        await Promise.all(trees.map((tree) => tree.updateComplete));
+        if (tapped?.row.isConnected) this.scrollTop += tapped.row.getBoundingClientRect().top - tapped.top;
+        const opened = trees.map((tree) => tree.renderRoot.querySelector(".selected")).find((row) => row !== null)?.closest(".item, .section");
+        // Clear of the title, and what is higher than the panel with its first row
+        this.style.scrollPaddingTop = `${this.renderRoot.querySelector<HTMLElement>(".header")!.offsetHeight}px`;
+        opened?.scrollIntoView({ block: "nearest" });
+        opened?.querySelector(".row")!.scrollIntoView({ block: "nearest" });
     }
 
     private _search(text = ""): ElectricityMatches | undefined {
-        return searchElectricity(this.electricity, this.hass, this.config, text, this.place, this._tree);
+        return searchElectricity(this.electricity, this.hass, this.config, text);
     }
 
     /** Keeps the selection only where the new text finds it, or where the normal list has it when that returns. */
     private _changeSearchText(text: string | undefined) {
-        if (this.selection) {
-            const matches = this._search(text);
-            if (matches || this._matches) {
-                this.onSelect(matches ? keepFoundSelection(matches, this.selection)
-                    : keepSelection(this.electricity, this.hass, this.config, this.selection, this.place));
-            }
+        const matches = this._search(text);
+        if (this.selection && (matches || this._matches)) {
+            this.onSelect(keepSelection(this.electricity, this.hass, this.config, this.selection, matches));
         }
         this._searchText = text;
     }

@@ -1,20 +1,24 @@
 import { LitElement, css, html, nothing, type TemplateResult } from "lit";
-import { customElement, property, state } from "lit/decorators.js";
+import { customElement, property } from "lit/decorators.js";
+import { ifDefined } from "lit/directives/if-defined.js";
 import { repeat } from "lit/directives/repeat.js";
 import type { HomeAssistant } from "../../types/ha";
+import type { Room } from "../cards/types";
 import { getLocalizeFunction, localizeCount, type LocalizeFunction } from "../localize";
-import { getAreaName, shortenAreaNames } from "../utils/area-helpers";
+import { getAreaName, getRoomName, shortenAreaNames } from "../utils/area-helpers";
 import {
+    DEFAULT_DEVICE_ICON,
     formatPower,
     getSelectionAbove,
-    getShownWhole,
     getWayIds,
+    isWithoutPower,
     USING_FROM_W,
     type BoxReading,
     type DeviceNode,
     type DeviceNote,
     type ElectricityList,
     type ElectricityModel,
+    type ElectricityPlace,
     type ElectricitySelection,
     type PowerTotal,
     type TreeSection,
@@ -23,8 +27,8 @@ import type { ElectricityDevice } from "../utils/helman";
 import type { NameMatch } from "../utils/name-search";
 import { BOX_ICON, electricityStyles, getStatusText, renderCount, renderDeviceIcon, renderName, renderPower, renderShareLine } from "./electricity-ui";
 
-/** Looks of the lines to the rows, the strongest first: the way to the selected row, the row's tone, the row that unfolds more. */
-const LINE_LOOKS = ["way", "using", "idle", "no_power", "off", "more"] as const;
+/** Looks of the lines to the rows, the strongest first: the way to the selected row, the row's tone. */
+const LINE_LOOKS = ["way", "using", "idle", "no_power", "off"] as const;
 
 /** A row under another one, which draws its lines. */
 interface LinkedRow {
@@ -33,9 +37,23 @@ interface LinkedRow {
     render: (lines: TemplateResult) => TemplateResult;
 }
 
+/** What an outermost row shows. */
+interface HeadingRow {
+    /** The classes of its kind and of its state. */
+    className: string;
+    icon: string;
+    name: string;
+    note?: string;
+    value?: string;
+    /** For the share line. */
+    power?: PowerTotal | null;
+    /** After the name. */
+    mark?: TemplateResult;
+}
+
 /**
- * Rows from the distribution box down to the devices: the whole tree of an open place, or boxes with
- * what is in them. A tap selects a row, nothing is switched.
+ * A list of the panel: rooms or distribution boxes, and in the open one its devices. A tap selects a row
+ * and opens what is in it, nothing is switched.
  */
 @customElement("electricity-tree-shp")
 export class ElectricityTreeElement extends LitElement {
@@ -45,51 +63,32 @@ export class ElectricityTreeElement extends LitElement {
             display: block;
         }
 
-        .section + .section {
-            margin-top: 14px;
-        }
-
-        /* A distribution box, around what is in it */
-        .frame {
+        /* Around the outermost open row and around the selected one, with everything in it. Takes no space, so nothing moves sideways. */
+        .framed {
             overflow: clip;
-            border: 1px solid color-mix(in srgb, var(--primary-text-color) 30%, transparent);
             border-radius: 8px;
+            outline: 1px solid #4fc3f7;
         }
 
-        .frame:has(> .selected) {
-            border-color: #4fc3f7;
+        .section.framed {
+            margin: 4px 0;
+            padding-bottom: 6px;
         }
 
-        .frame > .item {
+        .section > .item,
+        .section > .empty {
             margin: 0 5px;
         }
 
-        .frame > .item:last-child {
-            margin-bottom: 6px;
+        /* What isn't in Helman, or in no box */
+        .caption,
+        .empty {
+            padding: 10px 8px 6px;
+            color: var(--secondary-text-color);
+            font-size: 13px;
         }
 
-        .heading {
-            min-height: 40px;
-            border-bottom: 1px solid var(--divider-color);
-            border-radius: 0;
-        }
-
-        .heading .name {
-            font-weight: 500;
-        }
-
-        .heading.box {
-            min-height: 43px;
-            padding: 4px 8px 7px;
-            border-bottom: none;
-            background: color-mix(in srgb, var(--primary-text-color) 8%, transparent);
-        }
-
-        .heading .share-line {
-            bottom: 3px;
-        }
-
-        .heading .backed-up {
+        .backed-up {
             color: #66bb6a;
             --mdc-icon-size: 16px;
         }
@@ -101,8 +100,7 @@ export class ElectricityTreeElement extends LitElement {
             padding-top: var(--gap);
         }
 
-        .item.breaker,
-        .box + .item {
+        .item.breaker {
             --gap: 10px;
         }
 
@@ -135,10 +133,6 @@ export class ElectricityTreeElement extends LitElement {
 
         .line.off {
             --line: 2px dashed color-mix(in srgb, var(--secondary-text-color) 60%, transparent);
-        }
-
-        .line.more {
-            --line: 2px solid color-mix(in srgb, var(--secondary-text-color) 45%, transparent);
         }
 
         .down,
@@ -211,26 +205,12 @@ export class ElectricityTreeElement extends LitElement {
             color: color-mix(in srgb, #4fc3f7 60%, var(--primary-text-color));
         }
 
-        .heading.on-way {
-            --tone-color: #4fc3f7;
-        }
-
         .selected {
-            border-radius: 6px;
-            outline: 1px solid #4fc3f7;
-            outline-offset: -1px;
-            background: rgba(79, 195, 247, 0.15);
+            background: rgba(79, 195, 247, 0.2);
         }
 
         .selected .name {
             color: var(--primary-text-color);
-        }
-
-        /* The frame has the outline */
-        .heading.selected {
-            border-radius: 0;
-            outline: none;
-            background: rgba(79, 195, 247, 0.2);
         }
     `];
 
@@ -238,26 +218,30 @@ export class ElectricityTreeElement extends LitElement {
     private _localize!: LocalizeFunction;
     /** The selected device and those above it; empty when it is selected in another list. */
     private _wayIds: ReadonlySet<string> = new Set();
+    private _selectedDeviceId?: string;
+    /** The room, or the shared power, that is open in this list. */
+    private _openPlace?: ElectricityPlace;
 
     // Public properties
     @property({ attribute: false }) public hass!: HomeAssistant;
     @property({ attribute: false }) public electricity!: ElectricityModel;
     @property({ attribute: false }) public limits!: number[];
+    @property({ attribute: false }) public rooms!: Room[];
     @property({ attribute: false }) public sections!: TreeSection[];
     @property({ attribute: false }) public list!: ElectricityList;
     @property({ attribute: false }) public selection?: ElectricitySelection;
-    @property({ attribute: false }) public onSelect!: (selection: ElectricitySelection | undefined) => void;
+    /** With the tapped row. */
+    @property({ attribute: false }) public onSelect!: (selection: ElectricitySelection | undefined, row: HTMLElement) => void;
     /** For the rows of a search: finds the parts of a name to highlight. */
     @property({ attribute: false }) public match?: NameMatch;
-
-    // State properties
-    @state() private _unfolded: ReadonlySet<string> = new Set();
 
     // Lifecycle methods
     willUpdate() {
         this._localize = getLocalizeFunction(this.hass);
-        const { type, id, list } = this.selection ?? {};
-        this._wayIds = type === "device" && list === this.list ? getWayIds(this.electricity, id!) : new Set();
+        const selection = this.selection?.list === this.list ? this.selection : undefined;
+        this._openPlace = selection?.list === "rooms" ? selection.place : undefined;
+        this._selectedDeviceId = selection?.type === "device" ? selection.id : undefined;
+        this._wayIds = this._selectedDeviceId === undefined ? new Set() : getWayIds(this.electricity, this._selectedDeviceId);
     }
 
     update(changedProperties: Map<string, unknown>) {
@@ -267,131 +251,158 @@ export class ElectricityTreeElement extends LitElement {
         focused?.focus({ preventScroll: true });
     }
 
-    updated(changedProperties: Map<string, unknown>) {
-        // A box that folds above the tapped row moves it
-        if (changedProperties.has("selection")) {
-            const row = this.renderRoot.querySelector(".selected");
-            // First what the tap has opened under it, which can be higher than the panel
-            if (this.list === "boxes" || this.match) row?.closest(".item, .section")!.scrollIntoView({ block: "nearest" });
-            row?.scrollIntoView({ block: "nearest" });
-        }
-    }
-
     // Render method
     render() {
-        return this.sections.map((section) => html`
-            <div class="section ${typeof section.heading === "object" ? "frame" : ""}">
-                ${typeof section.heading === "object" ? this._renderBox(section.heading, section)
-                    : html`<div class="row heading"><span class="name">${this._localize(`electricity.${section.heading}`)}</span></div>`}
-                ${repeat(section.nodes, ({ device }) => device.id, (node) => this._renderNode(node))}
-            </div>
-        `);
+        return repeat(this.sections, ({ heading }) => typeof heading !== "object" ? heading : "place" in heading ? heading.place : heading.box.id,
+            (section) => this._renderSection(section));
     }
 
     // Private helper methods
-    private _renderBox({ box, fedBy, isUnreachable, total }: BoxReading, { roomPart, nodes, count }: TreeSection) {
-        const isSelected = this._isSelected("box", box.id);
-        const isOnWay = nodes.some(({ device }) => this._wayIds.has(device.id));
-        const power = roomPart ?? total;
-        const note = isUnreachable ? this._localize("electricity.box_unreachable")
-            : fedBy ? this._localize("electricity.fed_by_box").replace("{box}", () => fedBy.box.displayName) : undefined;
+    private _renderSection({ heading, nodes, unknown = [], count }: TreeSection) {
+        const items = (shown: DeviceNode[]) => repeat(shown, ({ device }) => device.id, (node) => this._renderNode(node));
+        if (heading === "no_box") {
+            return html`<div class="section"><div class="caption">${this._localize("electricity.no_box")}</div>${items(nodes)}</div>`;
+        }
+        const isRoom = "place" in heading;
+        const selection: ElectricitySelection = isRoom ? { list: "rooms", place: heading.place, type: "room" } : { list: "boxes", type: "box", id: heading.box.id };
+        const hasSelectedDevice = isRoom ? heading.place === this._openPlace && this._selectedDeviceId !== undefined
+            : nodes.some(({ device }) => this._wayIds.has(device.id));
+        const isSelected = isRoom ? heading.place === this._openPlace && !hasSelectedDevice
+            : this.selection?.type === "box" && this.selection.id === heading.box.id;
+        // A search lists a box with its matches, which doesn't open it
+        const isOpen = isSelected || (hasSelectedDevice && (isRoom || !this.match));
         return html`
-            <div class="row box heading ${power && power.power >= USING_FROM_W ? "using" : ""} ${isOnWay ? "on-way" : ""} ${isSelected ? "selected" : ""}" data-box-id=${box.id}>
-                <button class="select" aria-pressed=${isSelected} @click=${() => this._select("box", box.id, isSelected)}>
-                    <span class="icon"><ha-icon icon=${BOX_ICON} title=${this._localize("electricity.box")}></ha-icon>${renderCount(count)}</span>
+            <div class="section ${isOpen ? "framed" : ""}">
+                ${this._renderHeading(isRoom ? this._getRoomRow(heading.place) : this._getBoxRow(heading), selection, count, isSelected, hasSelectedDevice)}
+                ${items(nodes)}
+                ${unknown.length > 0 ? html`<div class="caption">${this._localize("electricity.not_in_helman")}</div>${items(unknown)}` : nothing}
+                ${isRoom && isOpen && nodes.length + unknown.length === 0 ? html`<div class="empty">${this._localize("electricity.no_devices")}</div>` : nothing}
+            </div>
+        `;
+    }
+
+    private _getRoomRow(place: ElectricityPlace): HeadingRow {
+        const { rooms, shared } = this.electricity;
+        const isUsing = ({ power }: PowerTotal) => power >= USING_FROM_W;
+        if (place === "shared") {
+            return {
+                className: `shared ${isUsing(shared.total) ? "using" : ""}`, icon: "mdi:share-variant-outline",
+                name: this._localize("electricity.shared"), value: formatPower(shared.total), power: shared.total,
+            };
+        }
+        const room = rooms[place];
+        const row = { icon: room?.largest?.device.icon ?? DEFAULT_DEVICE_ICON, name: getRoomName(this.hass, this.rooms[place]) };
+        // Without an area it has no watts
+        if (!room) return { ...row, className: "room" };
+        if (isWithoutPower(room)) return { ...row, className: "room no_power", value: this._localize("electricity.no_power") };
+        return {
+            ...row, className: `room ${isUsing(room.total) ? "using on" : ""}`, value: formatPower(room.total), power: room.total,
+            note: room.withoutPower.map((circuit) => this._localize(`electricity.${circuit}_off`)).join(" · "),
+        };
+    }
+
+    private _getBoxRow({ box, fedBy, isUnreachable, total }: BoxReading): HeadingRow {
+        return {
+            className: `box ${total && total.power >= USING_FROM_W ? "using" : ""}`, icon: BOX_ICON,
+            name: box.displayName, value: total ? formatPower(total) : "—", power: total,
+            note: isUnreachable ? this._localize("electricity.box_unreachable")
+                : fedBy ? this._localize("electricity.fed_by_box").replace("{box}", () => fedBy.box.displayName) : undefined,
+            mark: box.backedUp ? html`<ha-icon class="backed-up" icon="mdi:battery" title=${this._localize("electricity.backed_up")}></ha-icon>` : undefined,
+        };
+    }
+
+    private _renderHeading(
+        { className, icon, name, note, value, power, mark }: HeadingRow,
+        selection: ElectricitySelection,
+        count: number,
+        isSelected: boolean,
+        isOnWay: boolean,
+    ) {
+        const roomIndex = selection.type === "room" && selection.place !== "shared" ? selection.place : undefined;
+        return html`
+            <div
+                class="row ${className} ${isOnWay ? "on-way" : ""} ${isSelected ? "selected" : ""}"
+                data-room-index=${ifDefined(roomIndex)}
+                data-box-id=${ifDefined(selection.type === "box" ? selection.id : undefined)}
+            >
+                <button class="select" aria-pressed=${isSelected} @click=${(event: Event) => this._select(event, selection, isSelected)}>
+                    <span class="icon"><ha-icon icon=${icon}></ha-icon>${renderCount(count)}</span>
                     <span class="text">
-                        <span class="name">${renderName(box.displayName, this.match)}</span>
+                        <span class="name">${renderName(name, this.match)}</span>
                         ${note ? html`<span class="note">${note}</span>` : nothing}
                     </span>
                 </button>
-                ${box.backedUp ? html`<ha-icon class="backed-up" icon="mdi:battery" title=${this._localize("electricity.backed_up")}></ha-icon>` : nothing}
-                ${renderPower(power ? formatPower(power) : "—", power ? getShownWhole(power, total) : undefined, this._localize)}
-                ${renderShareLine(power, total, this.electricity.house, this.limits)}
+                ${mark ?? nothing}
+                ${value ? renderPower(value, undefined, this._localize) : nothing}
+                ${renderShareLine(power ?? null, null, this.electricity.house, this.limits)}
             </div>
         `;
     }
 
     private _renderNode(node: DeviceNode, lines: TemplateResult | typeof nothing = nothing): TemplateResult {
         const { device, status, isOn, whole, notes, count } = node;
-        const isSelected = this._isSelected("device", device.id);
+        const isSelected = device.id === this._selectedDeviceId;
+        const selection: ElectricitySelection = this._openPlace === undefined ? { list: "boxes", type: "device", id: device.id }
+            : { list: "rooms", place: this._openPlace, type: "device", id: device.id };
         const under = this._getRowsUnder(node);
         const detailsText = this._localize("electricity.details");
         return html`
             <div class="item ${device.isBreaker ? "breaker" : ""}">
                 ${lines}
-                <div
-                    class="row device ${status.tone} ${isOn ? "on" : ""} ${this._wayIds.has(device.id) ? "on-way" : ""} ${isSelected ? "selected" : ""}"
-                    data-device-id=${device.id}
-                >
-                    <button class="detail" title=${detailsText} aria-label="${detailsText}: ${device.name}" @click=${() => this._openDetails(device, isSelected)}>
-                        ${renderDeviceIcon(this.hass, device)}
-                        ${renderCount(count)}
-                    </button>
-                    <button class="select" aria-pressed=${isSelected} @click=${() => this._select("device", device.id, isSelected)}>
-                        <span class="text">
-                            <span class="name">${renderName(device.name, this.match)}</span>
-                            ${notes.length > 0 ? html`<span class="note">${notes.map((note) => this._getNoteText(note)).join(" · ")}</span>` : nothing}
-                        </span>
-                    </button>
-                    ${renderPower(getStatusText(status, this._localize), whole, this._localize)}
-                    ${renderShareLine(status.power, whole ?? null, this.electricity.house, this.limits)}
+                <div class=${isSelected && under.length > 0 ? "framed" : ""}>
+                    <div
+                        class="row device ${status.tone} ${isOn ? "on" : ""} ${this._wayIds.has(device.id) ? "on-way" : ""} ${isSelected ? "selected" : ""}"
+                        data-device-id=${device.id}
+                    >
+                        <button class="detail" title=${detailsText} aria-label="${detailsText}: ${device.name}" @click=${(event: Event) => this._openDetails(event, device, selection, isSelected)}>
+                            ${renderDeviceIcon(this.hass, device)}
+                            ${renderCount(count)}
+                        </button>
+                        <button class="select" aria-pressed=${isSelected} @click=${(event: Event) => this._select(event, selection, isSelected)}>
+                            <span class="text">
+                                <span class="name">${renderName(device.name, this.match)}</span>
+                                ${notes.length > 0 ? html`<span class="note">${notes.map((note) => this._getNoteText(note)).join(" · ")}</span>` : nothing}
+                            </span>
+                        </button>
+                        ${renderPower(getStatusText(status, this._localize), whole, this._localize)}
+                        ${renderShareLine(status.power, whole ?? null, this.electricity.house, this.limits)}
+                    </div>
+                    ${under.length > 0 ? html`<div class="under">${repeat(under, ({ key }) => key, ({ look, render }, index) => render(html`
+                        <span class="line down ${getStrongestLook(under.slice(index))}"></span>
+                        <span class="line branch ${look}"></span>
+                        ${index < under.length - 1 ? html`<span class="line past ${getStrongestLook(under.slice(index + 1))}"></span>` : nothing}
+                    `))}</div>` : nothing}
                 </div>
-                ${under.length > 0 ? html`<div class="under">${repeat(under, ({ key }) => key, ({ look, render }, index) => render(html`
-                    <span class="line down ${getStrongestLook(under.slice(index))}"></span>
-                    <span class="line branch ${look}"></span>
-                    ${index < under.length - 1 ? html`<span class="line past ${getStrongestLook(under.slice(index + 1))}"></span>` : nothing}
-                `))}</div>` : nothing}
             </div>
         `;
     }
 
-    private _getRowsUnder({ device, children, otherThings, elsewhere }: DeviceNode): LinkedRow[] {
+    private _getRowsUnder({ children, otherThings }: DeviceNode): LinkedRow[] {
         const toRow = (node: DeviceNode): LinkedRow => ({
             key: node.device.id,
             look: this._wayIds.has(node.device.id) ? "way" : node.status.tone,
             render: (lines) => this._renderNode(node, lines),
         });
         const rows = children.map(toRow);
-        if (otherThings) rows.push({ key: "other_things", look: otherThings.isCountedHere ? "using" : "more", render: (lines) => this._renderOtherThings(otherThings, lines) });
-        if (elsewhere) {
-            rows.push({ key: "more", look: "more", render: (lines) => this._renderMore(device.id, elsewhere, lines) });
-            if (this._unfolded.has(device.id)) rows.push(...elsewhere.nodes.map(toRow));
-        }
+        if (otherThings) rows.push({ key: "other_things", look: "using", render: (lines) => this._renderOtherThings(otherThings, lines) });
         return rows;
     }
 
-    private _renderOtherThings({ power, isCountedHere, areaId }: NonNullable<DeviceNode["otherThings"]>, lines: TemplateResult) {
-        const areaName = areaId === null ? undefined : getAreaName(this.hass, areaId) ?? areaId;
-        // The boxes are those of the whole house, so there it only names the room
-        const note = this.list === "boxes" ? areaName
-            : isCountedHere ? undefined
-            : areaName === undefined ? this._localize("electricity.room_unknown")
-            : this._localize("electricity.counted_in").replace("{room}", () => areaName);
+    private _renderOtherThings({ power, areaId }: NonNullable<DeviceNode["otherThings"]>, lines: TemplateResult) {
+        // In a room they count there
+        const note = this.list === "boxes" && areaId !== null ? getAreaName(this.hass, areaId) ?? areaId : undefined;
         return html`
             <div class="item">
                 ${lines}
-                <div class="row other-things ${isCountedHere ? "using on" : "off"}">
+                <div class="row other-things using on">
                     <ha-icon icon="mdi:power-plug"></ha-icon>
                     <span class="text">
                         <span class="name">${this._localize("electricity.other_things")}</span>
                         ${note ? html`<span class="note">${note}</span>` : nothing}
                     </span>
                     <span class="value">${formatPower(power)}</span>
-                    ${renderShareLine(isCountedHere ? power : null, power, this.electricity.house, this.limits)}
+                    ${renderShareLine(power, null, this.electricity.house, this.limits)}
                 </div>
-            </div>
-        `;
-    }
-
-    private _renderMore(deviceId: string, elsewhere: NonNullable<DeviceNode["elsewhere"]>, lines: TemplateResult) {
-        const isUnfolded = this._unfolded.has(deviceId);
-        return html`
-            <div class="item">
-                ${lines}
-                <button class="row more off" aria-expanded=${isUnfolded} @click=${() => this._toggle(deviceId, elsewhere.nodes)}>
-                    <ha-icon icon=${isUnfolded ? "mdi:chevron-down" : "mdi:chevron-right"}></ha-icon>
-                    <span class="text"><span class="name">${this._getMoreText(elsewhere)}</span></span>
-                </button>
             </div>
         `;
     }
@@ -405,38 +416,15 @@ export class ElectricityTreeElement extends LitElement {
         }
     }
 
-    private _getMoreText({ nodes, roomCount }: NonNullable<DeviceNode["elsewhere"]>): string {
-        // Devices without an area
-        if (roomCount === 0) return this._localize("electricity.more").replace("{count}", nodes.length.toString());
-        return this._localize("electricity.more_in_rooms")
-            .replace("{count}", nodes.length.toString())
-            .replace("{rooms}", localizeCount(this._localize, "electricity.other_rooms", roomCount));
-    }
-
-    private _isSelected(type: ElectricitySelection["type"], id: string): boolean {
-        return this.selection?.list === this.list && this.selection.type === type && this.selection.id === id;
-    }
-
-    /** A second tap unselects the row; in the boxes, where the selection opens what is under it, it goes one level up, but not in the rows of a search. */
-    private _select(type: ElectricitySelection["type"], id: string, isSelected: boolean) {
-        const selection = { type, id, list: this.list };
-        this.onSelect(!isSelected ? selection : this.list === "boxes" && !this.match ? getSelectionAbove(this.electricity, selection) : undefined);
-    }
-
-    private _toggle(deviceId: string, nodes: DeviceNode[]) {
-        const unfolded = new Set(this._unfolded);
-        if (!unfolded.delete(deviceId)) {
-            unfolded.add(deviceId);
-        } else if (nodes.some(({ device }) => this._wayIds.has(device.id))) {
-            // The way of a device that is no longer listed would stay on the plan
-            this.onSelect(undefined);
-        }
-        this._unfolded = unfolded;
+    /** A second tap goes one level up, and on the outermost row it closes it. In the boxes of a search it leaves only the matches. */
+    private _select(event: Event, selection: ElectricitySelection, isSelected: boolean) {
+        const next = !isSelected ? selection : this.list === "boxes" && this.match ? undefined : getSelectionAbove(this.electricity, selection);
+        this.onSelect(next, (event.currentTarget as HTMLElement).closest<HTMLElement>(".row")!);
     }
 
     /** Selects the device too. The card opens Helman's detail for an entity that has one. */
-    private _openDetails({ id, detailEntityId }: ElectricityDevice, isSelected: boolean) {
-        if (!isSelected) this._select("device", id, isSelected);
+    private _openDetails(event: Event, { detailEntityId }: ElectricityDevice, selection: ElectricitySelection, isSelected: boolean) {
+        if (!isSelected) this._select(event, selection, isSelected);
         this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: detailEntityId }, bubbles: true, composed: true }));
     }
 }
