@@ -1,12 +1,12 @@
 # Electricity view
 
-The normal plan shows what is on. The electricity view shows the same plan with what **uses power now**: every room is coloured by its watts, with the house's total in the corner, and rooms whose breakers are off are marked. A panel beside the plan lists all rooms, those that use the most first, and the distribution boxes. A tap opens a room, a box or a breaker in its place, and the plan shows where the selected device is connected.
+The normal plan shows what is on. The electricity view shows the same plan with what **uses power now**: every room is coloured by its watts, with the house's total in the corner, and rooms whose breakers are off are marked. A panel beside the plan lists all rooms and the house's largest consumers, those that use the most first, and the distribution boxes. A tap opens a room, a box or a breaker in its place, and the plan shows where the selected device is connected.
 
 It needs [Helman](https://github.com/Scarfsail/hass-helman) 5.134 or newer with a house power sensor, because the card takes the devices, their power sensors and their breakers from Helman. Without it there is no switch and nothing changes. Helman's devices are read when the page loads, so reload it after changing them.
 
 ![Willow Lane in the electricity view](../assets/images/electricity-view.png){ .shot }
 
-*A car is charging in the garage, the kitchen uses more than 300 W, the terrace has its sockets switched off, and the kids' room has no power at all. The Utility room is a dashboard room, so it stays as it is. The panel lists the rooms by their watts, the shared power and the boxes.*
+*A car is charging in the garage, the kitchen uses more than 300 W, the terrace has its sockets switched off, and the kids' room has no power at all. The Utility room is a dashboard room, so it stays as it is. The panel lists the rooms by their watts, the five largest consumers and the boxes.*
 
 ## The switch
 
@@ -16,7 +16,7 @@ From a room's detail the switch leads to the plan with that room open in the pan
 
 **Back** returns from the electricity view to the normal plan too, also when you came from a room's detail. What you open in the panel adds no step for Back. Only the detail of a dashboard room over the view has a step of its own, and so do its entities. Forward opens the view again, with everything in the panel closed.
 
-The view returns to the normal plan by itself, 2 minutes after the last touch or typed letter by default, so a wall tablet doesn't stay in it. What is open in the panel closes with it. The time doesn't run while Helman's device detail is open, and the view waits while a Home Assistant dialog, or a room of another plan card on the same page, is open over it.
+The view returns to the normal plan by itself, 2 minutes after the last touch or typed letter by default, so a wall tablet doesn't stay in it. What is open in the panel closes with it; the panel's size and the folded lists stay. The time doesn't run while Helman's device detail is open, and the view waits while a Home Assistant dialog, or a room of another plan card on the same page, is open over it.
 
 The electricity view has `view=electricity` in the page's address, the normal plan doesn't. So a refresh keeps the open view, and a link such as `/my-dashboard/plan?view=electricity` opens the electricity view when the page loads, with everything in the panel closed. Back from a link leaves the page.
 
@@ -53,9 +53,26 @@ The rooms and the shared power need not add up to the house. Devices without an 
 
 ## The panel
 
-The panel is always there in the electricity view, 380 pixels wide at the right of the plan. On a card narrower than 800 pixels it is under the plan, which keeps the top 44% of the card.
+The panel is always there in the electricity view: at the right of the plan, and on a card narrower than 800 pixels under it. Its header has the watts of the whole house, the [search](#search) and the [house mode](#the-house-mode). Under it are three lists: [**Rooms**](#the-rooms), [**Consumers**](#consumers) and [**Distribution boxes**](#distribution-boxes).
 
-The title has the watts of the whole house. Under it are two lists, **Rooms** and [**Distribution boxes**](#distribution-boxes).
+- **Beside the plan** the lists are below each other. A tap on the title of a list folds or unfolds it, and folding unselects what is selected in it. The title of the list you scroll through stays at the top.
+- **Under the plan** each list has a tab, and Rooms is open at first. Another tab unselects what is selected. A tap on the tab that is already open scrolls back to the top.
+
+The header scrolls away with the lists, so that they can use the whole panel. Only while you search it stays, with the field. The list with the selected row is always open, also after you turn a phone or a tablet.
+
+![The electricity view on a phone](../assets/images/electricity-phone.png){ .shot width="320" }
+
+*On a phone the lists are tabs under the plan. Consumers has every device that uses power now.*
+
+### The size of the panel
+
+**Drag the line between the plan and the panel** by its grip: sideways beside the plan, up and down under it. The plan fits itself into the rest. A double-tap on the line returns to the size from the [options](#options). With the keyboard, focus the line and use the arrow keys.
+
+Beside the plan the panel can have from 300 pixels to 65% of the card's width, under it from 25% to 85% of the card's height, but at least 160 pixels.
+
+The size and the folded lists are remembered in the browser of each device, for all plan cards in it. So a wall tablet can have a wide panel and a phone a low one. A smaller window only makes the panel smaller for the time being.
+
+### The rooms
 
 The rooms that use at least 1 W are first, the largest on top, then the power [shared between rooms](#shared-between-rooms). The order follows the watts as they change. **Show 6 more rooms** lists the rest: first the rooms without any power, then the others as in the card's configuration. Instead of watts a room whose breakers are all off has "No power". When only some of them are, the room keeps its watts, with the note "A breaker for lights is off", "A breaker for sockets is off" or both. A room without an area has no watts.
 
@@ -68,20 +85,19 @@ The rooms that use at least 1 W are first, the largest on top, then the power [s
 | A room, or Shared between rooms | Everything in it at once: breakers, plugs and devices. |
 | A distribution box | Its breakers and the other devices directly in it. |
 | A breaker or a plug in a box | Everything under it. |
+| A consumer | Everything under it, when it is a breaker or a plug. |
 
-**A second tap** goes one level up: from a device to its plug or breaker, from there to the room or the box, and on the room or the box it closes it. One thing is selected in the whole panel, so opening another room or box closes the first one. A blue frame is around what is open, and another one around the selected breaker or plug with everything under it.
+**A second tap** goes one level up: from a device to its plug or breaker, from there to the room or the box, and on the outermost row it closes it. One thing is selected in the whole panel, so opening another row closes the first one. A blue frame is around what is open, and another one around the selected breaker or plug with everything under it.
 
-**A tap on the plan** opens the same room in the list, and the list scrolls to it. A room that isn't listed, because it uses nothing, joins the list while it is open. An open room also stays listed when it stops using power, for example after you switched its only device off. Only a room with `show_as_dashboard` opens its usual detail on the plan, and in its place from the list.
+**A tap on the plan** opens the same room in the list, and the list scrolls to it. When the rooms are folded, or another tab is open, it opens them too. A room that isn't listed, because it uses nothing, joins the list while it is open. An open room also stays listed when it stops using power, for example after you switched its only device off. Only a room with `show_as_dashboard` opens its usual detail on the plan, and in its place from the list.
 
 A tap on the **round icon** of a device or a breaker selects it and opens its detail in Helman, or Home Assistant's more-info for a device that Helman doesn't know. None of the taps in the lists switches anything.
 
 **The short line under the watts** is the row's share of the house's power now, in the colours of the rooms; it is yellow below the first limit too. The grey track stands for the whole house and is equally long in every row, so you can compare them at a glance. It is a plain share, so a charging car makes the others small, and one under 3% is only a dot. There is no line below 1 W or while the house's power is not known.
 
-![The electricity view on a phone](../assets/images/electricity-phone.png){ .shot width="320" }
-
 ### The house mode
 
-The title has a button with Helman's current house mode. Tap it for a menu with all modes; a tap in the menu switches the mode at once, without a confirmation. The button changes when Helman reports the new mode. It is the only thing in the panel that switches anything.
+The header has a button with Helman's current house mode. Tap it for a menu with all modes; a tap in the menu switches the mode at once, without a confirmation. The button changes when Helman reports the new mode. It is the only thing in the panel that switches anything.
 
 The icons and colours of the modes come from Helman; a version that doesn't provide them has only the names. There is no button with fewer than two modes, or while the current mode is not known.
 
@@ -131,13 +147,27 @@ Breakers and plugs show the shared part with the whole under it: the breaker for
 
 The plan marks nothing until you select a device, and then shows its [way](#the-way-on-the-plan) with no room muted.
 
+### Consumers
+
+![The breaker for lights open among the consumers](../assets/images/electricity-consumers.png){ .shot }
+
+*The breaker for lights is open among the consumers. The plan draws its way from its box to the four rooms it serves.*
+
+The consumers are the devices at the top of Helman's tree, mostly breakers, whatever room or box they are in. The one that uses the most is first, and the order follows the watts as they change. Under a name are the rooms it serves.
+
+- **Beside the plan** the list has the first five. Under the plan it has all that use at least 1 W.
+- **Show 5 more consumers** lists the rest, and says how many of them are switched off.
+- **Not explained by any device** is what the house's meter reads beyond all of Helman's devices, from 1 W. It comes after the devices that use power, beside the plan only with all consumers listed. It is no device, so it can't be selected. It is missing while the house's power is not known.
+
+A consumer [opens](#opening-a-row) with everything under it, always whole as in a box. While it is open it stays listed, also when others use more or when it uses nothing any more.
+
 ### Distribution boxes
 
 ![A distribution box and everything it powers](../assets/images/electricity-boxes.png){ .shot }
 
 *The backed-up box in the Utility room is selected. The violet arrow leads to the box in the garage, which it feeds.*
 
-Under the rooms are all distribution boxes. Tap one to list its breakers and other devices with their rooms: breakers for lights first, then those for sockets, then the rest. "Fed by" names the box above it, and a battery marks one that is backed up.
+The last list has all distribution boxes. Tap one to list its breakers and other devices with their rooms: breakers for lights first, then those for sockets, then the rest. "Fed by" names the box above it, and a battery marks one that is backed up.
 
 ![A breaker opened in its distribution box](../assets/images/electricity-open-breaker.png){ .shot }
 
@@ -157,7 +187,7 @@ A box counts what **its own breakers and devices** use, not the boxes it feeds, 
 
 *"kitchen" finds the room, its breaker for sockets, and the ceiling light under the breaker for lights.*
 
-The magnifier after the title finds a room, a box, a breaker or a device by its name in the whole house, so you don't need to know its room or its breaker. While you search, the title and the watts are one small line above the field, and the house mode is hidden. The cross in the field or Esc closes the search and brings the normal lists back.
+The magnifier in the header finds a room, a box, a breaker or a device by its name in the whole house, so you don't need to know its room or its breaker. While you search, the title and the watts are one small line above the field, and the house mode is hidden. The cross in the field or Esc closes the search and brings the normal lists back.
 
 A name matches when it contains **every word** you type, in any order, whatever the case and accents: "obyv svet" finds "Světlo obývák". Only when nothing matches so, names with a small typo are found: one letter in a word of 4 to 7 letters, two in a longer one. Only names are searched, not the notes under them, the rooms of a device or entity IDs. "Other things" and devices that Helman doesn't know are never found.
 
@@ -166,9 +196,9 @@ The result has up to two parts, with the matching letters marked:
 - **Rooms** with a matching name, also those that use nothing now. A tap opens the room right in the result, with everything in it, by the same rules as in the normal list.
 - **Distribution boxes** with a matching name or with matching breakers and devices. Every match is under its box and breaker. The rows that don't match are left out, but the number on an icon still counts them. A tap selects a row and lists more: the rows directly in a box, or everything under a breaker or a plug. A second tap unselects it and leaves only the matches.
 
-When you change the text, an open room stays open while its own name matches, and a device selected in it stays selected there. Once the room stops matching, a device selected in it that matches by its own name moves to the result under its box. Any other selected row stays only if it still matches by its own name.
+When you change the text, an open room stays open while its own name matches, and a device selected in it stays selected there. Once the room stops matching, a device selected in it that matches by its own name moves to the result under its box. So does a device selected among the consumers. Any other selected row stays only if it still matches by its own name.
 
-When you close the search, what is open stays open in the normal lists. Only a device in no box, which they don't have there, is unselected. A tap on a room on the plan ends the search and opens the room in the normal list.
+When you close the search, what is open stays open in the normal lists. Only a device in no box is unselected. A tap on a room on the plan ends the search and opens the room in the normal list.
 
 ## The way on the plan
 
@@ -182,7 +212,7 @@ A device, a breaker or a box [selected](#opening-a-row) in the panel shows its w
 - **Violet lines** lead from a box to a box it feeds.
 - **Moving pulses** mean that at least 1 W goes that way, and they are faster with more power. When it isn't known which of the rooms uses the power, the lines to all of them move; for a box that is decided for each of its breakers on its own. With reduced motion set in the system the lines stay still.
 - **The device's icon** is where its element is in the room, or in the middle of a room without one. It is orange or grey as in its row. A [door or gate](../elements/door-window.md) is found by its `control_entity` too. Devices in a [group](../elements/group.md) or an [info box](../elements/info-box.md) have no place of their own. Devices that serve several rooms have no icon. A box too close to the icon is drawn beside it.
-- **Selected in a room** that it serves, the other rooms it serves are muted: a fainter fill, thinner arrows and faint pulses. When it doesn't serve that room, or is selected in a box, nothing is muted.
+- **Selected in a room** that it serves, the other rooms it serves are muted: a fainter fill, thinner arrows and faint pulses. When it doesn't serve that room, or is selected in a box or among the consumers, nothing is muted.
 - **Rooms it doesn't serve** are faint.
 
 A box that is not on the plan is left out: the lines start at the nearest box above it that is, and without one the rooms are only marked. So are devices that Helman doesn't know.
@@ -200,6 +230,8 @@ electricity_view:
   show_power: true
   return_after: 2
   limits: [50, 300, 1000]
+  panel_width: 380
+  panel_height: 56
 ```
 
 | Option | Default | Meaning |
@@ -210,3 +242,5 @@ electricity_view:
 | `show_power` | `true` | The house's watts in the switch on the plan. The header of a room keeps the room's watts. |
 | `return_after` | `2` | Minutes after the last touch or typed letter before the normal plan returns. `0` never returns. It is off while you edit the dashboard. |
 | `limits` | `[50, 300, 1000]` | The watts from which a room is yellow, orange and red. |
+| `panel_width` | `380` | The width of the panel beside the plan in pixels, until someone [drags it](#the-size-of-the-panel) on the device. The limits of dragging apply. |
+| `panel_height` | `56` | The same for its height under the plan, in percent of the card's height. |

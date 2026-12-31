@@ -6,6 +6,7 @@ import { getLocalizeFunction, localizeCount, type LocalizeFunction } from "../lo
 import {
     formatPower,
     getBoxSections,
+    getConsumers,
     getFoundSections,
     getPlaceSections,
     getRoomsByPower,
@@ -18,12 +19,23 @@ import {
     type ElectricitySelection,
     type TreeSection,
 } from "../utils/electricity";
+import { readPanelMemory, savePanelMemory } from "../utils/electricity-panel";
 import { wordsOf, type NameMatch } from "../utils/name-search";
 import { electricityStyles, renderPower } from "./electricity-ui";
 import type { ElectricityTreeElement } from "./electricity-tree-shp";
 import "./electricity-tree-shp";
 
-/** Beside the plan: the house's rooms by power and its distribution boxes, one of them open with its devices. */
+/** The title of a list, and the tabs, with the line under them. */
+const TITLE_PX = 45;
+
+/** While searching. */
+const HEADER_PX = 72;
+
+/** The names of the lists on their tabs; as titles they are longer. */
+const TABS: Record<ElectricityList, string> = { rooms: "rooms_by_power", consumers: "consumers", boxes: "boxes_tab" };
+const TITLES: Record<ElectricityList, string> = { ...TABS, boxes: "boxes" };
+
+/** The house's rooms by power, its largest consumers and its distribution boxes, one of them open with its devices. Beside the plan the lists are below each other, under it each has a tab. */
 @customElement("electricity-panel-shp")
 export class ElectricityPanel extends LitElement {
     // Static styles
@@ -40,9 +52,8 @@ export class ElectricityPanel extends LitElement {
         }
 
         .header {
-            position: sticky;
-            top: 0;
-            z-index: 1;
+            position: relative;
+            z-index: 2;
             display: flex;
             align-items: center;
             gap: 8px;
@@ -96,9 +107,12 @@ export class ElectricityPanel extends LitElement {
             white-space: nowrap;
         }
 
-        /* While searching: the title and the watts on one small line, and under it only the field */
+        /* While searching: the title and the watts on one small line, and under it only the field, which doesn't scroll away */
         .header.searching {
+            position: sticky;
+            top: 0;
             display: block;
+            height: ${HEADER_PX}px;
             padding: 4px 6px 6px;
         }
 
@@ -167,6 +181,57 @@ export class ElectricityPanel extends LitElement {
         .more {
             color: var(--secondary-text-color);
         }
+
+        /* Over the list that scrolls under them */
+        .list-title,
+        .tabs {
+            position: sticky;
+            top: 0;
+            z-index: 1;
+            display: flex;
+            align-items: center;
+            box-sizing: border-box;
+            width: 100%;
+            height: ${TITLE_PX}px;
+            border-bottom: 1px solid var(--divider-color);
+            background: var(--card-background-color);
+        }
+
+        .searching ~ .list > .list-title,
+        .searching ~ .list > .tabs {
+            top: ${HEADER_PX}px;
+        }
+
+        .list-title {
+            justify-content: space-between;
+            padding: 0 6px;
+            font-weight: 500;
+            --mdc-icon-size: 20px;
+        }
+
+        .tabs button {
+            flex: 1;
+            align-self: stretch;
+            /* On the line under the tabs */
+            margin-bottom: -1px;
+            border-bottom: 2px solid transparent;
+            color: var(--secondary-text-color);
+            font-weight: 500;
+        }
+
+        .tabs button[aria-selected="true"] {
+            border-color: #ffc107;
+            color: inherit;
+        }
+
+        .content {
+            padding: 6px 0;
+        }
+
+        /* With the tabs as high as the panel, so that they stay at its top over a short list too */
+        .list.tabbed {
+            min-height: 100%;
+        }
     `];
 
     // Private properties
@@ -179,12 +244,17 @@ export class ElectricityPanel extends LitElement {
     @property({ attribute: false }) public electricity!: ElectricityModel;
     @property({ attribute: false }) public config!: ScalableHousePlanConfig;
     @property({ attribute: false }) public limits!: number[];
+    /** Under the plan. */
+    @property({ type: Boolean }) public narrow = false;
     @property({ attribute: false }) public selection?: ElectricitySelection;
     @property({ attribute: false }) public onSelect!: (selection: ElectricitySelection | undefined) => void;
 
     // State properties
     @state() private _searchText?: string;  // Missing while the search is closed
     @state() private _showsAllRooms = false;
+    @state() private _showsAllConsumers = false;
+    @state() private _tab: ElectricityList = "rooms";  // The open one, under the plan
+    @state() private _folded = readPanelMemory().folded;  // Beside the plan
 
     constructor() {
         super();
@@ -197,6 +267,12 @@ export class ElectricityPanel extends LitElement {
         if (["electricity", "config", "_searchText"].some((key) => changedProperties.has(key))) {
             this._matches = this._search(this._searchText);
         }
+        // The list with the selection is open
+        if (this.selection && !this._matches && ["selection", "narrow", "_searchText"].some((key) => changedProperties.has(key))) {
+            const { list } = this.selection;
+            if (this.narrow) this._tab = list;
+            else if (this._folded.includes(list)) this._fold(list, false);
+        }
     }
 
     updated(changedProperties: Map<string, unknown>) {
@@ -207,7 +283,9 @@ export class ElectricityPanel extends LitElement {
         if (isTextChanged && (hadWord || hasWord)) {
             this.scrollTop = 0;
         }
-        if (changedProperties.has("selection") || (isTextChanged && hadWord !== hasWord)) {
+        // Under the title or the tabs. Not while searching: Chrome scrolls to what is typed too, and that is in the header.
+        this.style.scrollPaddingTop = this._searchText === undefined ? `${TITLE_PX}px` : "";
+        if (["selection", "narrow"].some((key) => changedProperties.has(key)) || (isTextChanged && hadWord !== hasWord)) {
             this._showSelection();
         }
     }
@@ -282,8 +360,8 @@ export class ElectricityPanel extends LitElement {
         }
         return html`
             <div class="found">
-                ${this._renderList("rooms", getPlaceSections(this.electricity, this.hass, this.config, rooms, this.selection), match)}
-                ${this._renderList("boxes", boxes, match)}
+                ${this._renderFoundList("rooms", getPlaceSections(this.electricity, this.hass, this.config, rooms, this.selection), match)}
+                ${this._renderFoundList("boxes", boxes, match)}
             </div>
         `;
     }
@@ -311,50 +389,142 @@ export class ElectricityPanel extends LitElement {
         `;
     }
 
-    /** The rooms that use power, the shared power, and the other rooms: all of them, or only the open one. */
+    /** The lists: under the plan only that of the open tab. */
     private _renderHouse() {
+        const lists: ElectricityList[] = ["rooms", "consumers", ...(this.electricity.boxes.length > 0 ? ["boxes" as const] : [])];
+        if (this.narrow) {
+            return html`
+                <div class="list tabbed">
+                    <div class="tabs" role="tablist">
+                        ${lists.map((list) => html`
+                            <button role="tab" data-list=${list} aria-selected=${list === this._tab} @click=${() => this._openTab(list)}>${this._localize(`electricity.${TABS[list]}`)}</button>
+                        `)}
+                    </div>
+                    <div class="content" role="tabpanel">${this._renderContent(this._tab)}</div>
+                </div>
+            `;
+        }
+        return lists.map((list) => {
+            const isFolded = this._folded.includes(list);
+            return html`
+                <div class="list">
+                    <button class="list-title" data-list=${list} aria-expanded=${!isFolded} @click=${() => this._toggleList(list)}>
+                        <span>${this._localize(`electricity.${TITLES[list]}`)}</span>
+                        <ha-icon icon=${isFolded ? "mdi:chevron-down" : "mdi:chevron-up"}></ha-icon>
+                    </button>
+                    ${isFolded ? nothing : html`<div class="content">${this._renderContent(list)}</div>`}
+                </div>
+            `;
+        });
+    }
+
+    private _renderContent(list: ElectricityList) {
+        switch (list) {
+            case "rooms": return this._renderRooms();
+            case "consumers": return this._renderConsumers();
+            case "boxes": return this._renderTree("boxes", getBoxSections(this.electricity, this.selection));
+        }
+    }
+
+    /** The rooms that use power, the shared power, and the other rooms: all of them, or only the open one. */
+    private _renderRooms() {
         const others = getRoomsWithoutUse(this.electricity);
         const isOpen = (index: number) => this.selection?.list === "rooms" && this.selection.place === index;
         const listed = this._showsAllRooms ? others : others.filter(isOpen);
         const places = [...getRoomsByPower(this.electricity), ...(this.electricity.shared.devices.length > 0 ? ["shared" as const] : []), ...listed];
         const hiddenCount = others.length - listed.length;
         return html`
-            ${this._renderList("rooms", getPlaceSections(this.electricity, this.hass, this.config, places, this.selection), undefined,
-                hiddenCount > 0 || (this._showsAllRooms && others.length > 0) ? this._renderMore(hiddenCount) : nothing)}
-            ${this._renderList("boxes", getBoxSections(this.electricity, this.selection))}
+            ${this._renderTree("rooms", getPlaceSections(this.electricity, this.hass, this.config, places, this.selection))}
+            ${hiddenCount > 0 || (this._showsAllRooms && others.length > 0)
+                ? this._renderMore("rooms", hiddenCount, this._showsAllRooms, () => { this._showsAllRooms = !this._showsAllRooms; }) : nothing}
         `;
     }
 
-    /** The line that lists the rooms without use, and hides them again. */
-    private _renderMore(hiddenCount: number) {
+    private _renderConsumers() {
+        const { sections, hiddenCount, hiddenOffCount, isLong } = getConsumers(
+            this.electricity, { narrow: this.narrow, showsAll: this._showsAllConsumers }, this.selection);
+        const note = hiddenOffCount > 0 ? localizeCount(this._localize, "electricity.more_off", hiddenOffCount) : undefined;
         return html`
-            <button class="row more" aria-expanded=${this._showsAllRooms} @click=${() => { this._showsAllRooms = !this._showsAllRooms; }}>
-                <ha-icon icon=${this._showsAllRooms ? "mdi:chevron-up" : "mdi:chevron-down"}></ha-icon>
-                <span>${this._showsAllRooms ? this._localize("electricity.fewer_rooms") : localizeCount(this._localize, "electricity.more_rooms", hiddenCount)}</span>
+            ${this._renderTree("consumers", sections)}
+            ${isLong ? this._renderMore("consumers", hiddenCount, this._showsAllConsumers, () => { this._showsAllConsumers = !this._showsAllConsumers; }, note) : nothing}
+        `;
+    }
+
+    /** The line that lists the others, and hides them again. */
+    private _renderMore(list: "rooms" | "consumers", hiddenCount: number, showsAll: boolean, onToggle: () => void, note?: string) {
+        return html`
+            <button class="row more" aria-expanded=${showsAll} @click=${onToggle}>
+                <ha-icon icon=${showsAll ? "mdi:chevron-up" : "mdi:chevron-down"}></ha-icon>
+                <span class="text">
+                    <span class="name">${showsAll ? this._localize(`electricity.fewer_${list}`) : localizeCount(this._localize, `electricity.more_${list}`, hiddenCount)}</span>
+                    ${note ? html`<span class="note">${note}</span>` : nothing}
+                </span>
             </button>
         `;
     }
 
-    private _renderList(list: ElectricityList, sections: TreeSection[], match?: NameMatch, more: unknown = nothing) {
-        if (sections.length === 0 && more === nothing) return nothing;
+    private _renderFoundList(list: ElectricityList, sections: TreeSection[], match: NameMatch) {
+        if (sections.length === 0) return nothing;
         return html`
             <div class="list">
-                <div class="label">${this._localize(list === "rooms" ? "electricity.rooms_by_power" : "electricity.boxes")}</div>
-                <electricity-tree-shp
-                    class=${list}
-                    .hass=${this.hass}
-                    .electricity=${this.electricity}
-                    .limits=${this.limits}
-                    .rooms=${this.config.rooms}
-                    .sections=${sections}
-                    .list=${list}
-                    .selection=${this.selection}
-                    .onSelect=${this._select}
-                    .match=${match}
-                ></electricity-tree-shp>
-                ${more}
+                <div class="label">${this._localize(`electricity.${TITLES[list]}`)}</div>
+                ${this._renderTree(list, sections, match)}
             </div>
         `;
+    }
+
+    private _renderTree(list: ElectricityList, sections: TreeSection[], match?: NameMatch) {
+        return html`
+            <electricity-tree-shp
+                class=${list}
+                .hass=${this.hass}
+                .electricity=${this.electricity}
+                .limits=${this.limits}
+                .rooms=${this.config.rooms}
+                .sections=${sections}
+                .list=${list}
+                .selection=${this.selection}
+                .onSelect=${this._select}
+                .match=${match}
+            ></electricity-tree-shp>
+        `;
+    }
+
+    /** Another tab starts at its top, with nothing selected; a tap on the open one returns to the header. */
+    private _openTab(list: ElectricityList) {
+        if (list === this._tab) {
+            this.scrollTop = 0;
+            return;
+        }
+        this._scrollToStart(".tabs");
+        this.onSelect(undefined);
+        this._tab = list;
+    }
+
+    private _toggleList(list: ElectricityList) {
+        const isFolded = this._folded.includes(list);
+        if (!isFolded) {
+            this._scrollToStart(`[data-list=${list}]`);
+            if (this.selection?.list === list) this.onSelect(undefined);
+        }
+        this._fold(list, !isFolded);
+    }
+
+    private _fold(list: ElectricityList, isFolded: boolean) {
+        this._folded = [...this._folded.filter((folded) => folded !== list), ...(isFolded ? [list] : [])];
+        savePanelMemory({ folded: this._folded });
+    }
+
+    /** Scrolls a list that is under its title, or under the tabs, back to its start: then they stay where they are when it is replaced. */
+    private _scrollToStart(title: string) {
+        const list = this.renderRoot.querySelector(title)!.parentElement!;
+        const distance = list.getBoundingClientRect().top - this.getBoundingClientRect().top - this.clientTop - this._headerHeight;
+        if (distance < 0) this.scrollTop += distance;
+    }
+
+    /** Of the header that stays at the top. */
+    private get _headerHeight(): number {
+        return this._searchText === undefined ? 0 : HEADER_PX;
     }
 
     private _select = (selection: ElectricitySelection | undefined, row: HTMLElement) => {
@@ -370,10 +540,12 @@ export class ElectricityPanel extends LitElement {
         await Promise.all(trees.map((tree) => tree.updateComplete));
         if (tapped?.row.isConnected) this.scrollTop += tapped.row.getBoundingClientRect().top - tapped.top;
         const opened = trees.map((tree) => tree.renderRoot.querySelector(".selected")).find((row) => row !== null)?.closest(".item, .section");
-        // Clear of the title, and what is higher than the panel with its first row
-        this.style.scrollPaddingTop = `${this.renderRoot.querySelector<HTMLElement>(".header")!.offsetHeight}px`;
+        // Clear of what stays at the top, and what is higher than the panel with its first row
+        const { scrollPaddingTop } = this.style;
+        this.style.scrollPaddingTop = `${this._headerHeight + (this._matches ? 0 : TITLE_PX)}px`;
         opened?.scrollIntoView({ block: "nearest" });
         opened?.querySelector(".row")!.scrollIntoView({ block: "nearest" });
+        this.style.scrollPaddingTop = scrollPaddingTop;
     }
 
     private _search(text = ""): ElectricityMatches | undefined {
@@ -384,7 +556,9 @@ export class ElectricityPanel extends LitElement {
     private _changeSearchText(text: string | undefined) {
         const matches = this._search(text);
         if (this.selection && (matches || this._matches)) {
-            this.onSelect(keepSelection(this.electricity, this.hass, this.config, this.selection, matches));
+            // Known already when it is rendered at once
+            this.selection = keepSelection(this.electricity, this.hass, this.config, this.selection, matches);
+            this.onSelect(this.selection);
         }
         this._searchText = text;
     }

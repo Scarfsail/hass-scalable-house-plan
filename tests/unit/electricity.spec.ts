@@ -10,6 +10,7 @@ import {
     formatPower,
     getAreaPower,
     getBoxSections,
+    getConsumers,
     getFoundSections,
     getElectricityViewOptions,
     getHousePower,
@@ -28,6 +29,7 @@ import {
     type ElectricitySelection,
     type TreeSection,
 } from "../../src/utils/electricity";
+import { getPanelLimits, limitPanelSize } from "../../src/utils/electricity-panel";
 import { getIconCenter } from "../../src/utils/element-position";
 import { calculatePolygonCenter, calculatePolygonLabelPoint } from "../../src/utils/room-color-helpers";
 
@@ -370,7 +372,7 @@ test.describe("a room's tree", () => {
         nodes.map(({ device, children }) => children.length > 0 ? [device.id, idsOf(children)] : device.id);
     /** Sections as { heading: rows }. */
     const outline = (sections: TreeSection[]) => sections.map(({ heading, nodes }) =>
-        [typeof heading !== "object" ? heading : "place" in heading ? heading.place : heading.box.id, idsOf(nodes)]);
+        [typeof heading !== "object" ? heading : "place" in heading ? heading.place : "box" in heading ? heading.box.id : "unexplained", idsOf(nodes)]);
 
     test.describe("what a row shows", () => {
         const plug: Overrides = { switchEntityId: "switch.x" };
@@ -786,6 +788,14 @@ test.describe("a room's tree", () => {
                 .toEqual([false, false, false, false, false, false, false]);
         });
 
+        test("keeps a consumer and what is under it, also in no box; a search has it under its box", () => {
+            const inConsumers = (id: string) => ({ list: "consumers", type: "device", id }) as const;
+            expect(["lights", "lamp", "tv", "light.x", "gone"].map((id) => isKept(inConsumers(id)))).toEqual([true, true, true, false, false]);
+            const matches = searchElectricity(model, hass, { rooms }, "lamp")!;
+            expect(keepSelection(model, hass, { rooms }, inConsumers("lamp"), matches)).toEqual({ list: "boxes", type: "device", id: "lamp" });
+            expect(keepSelection(model, hass, { rooms }, inConsumers("lights"), matches)).toBeUndefined();
+        });
+
         test("keeps a box and what is in it at any depth, and clears a device in no box", () => {
             expect(["lights", "lamp", "fan", "tv", "light.x", "gone"].map((id) => isKept({ list: "boxes", type: "device", id })))
                 .toEqual([true, true, true, false, false, false]);
@@ -1076,6 +1086,108 @@ test.describe("a room's tree", () => {
         });
     });
 
+    test.describe("the consumers", () => {
+        // The kettle's breaker is the only one with a device under it
+        const POWERS = { lights: 60, heater: 900, off: 0, tv: 110, kettle: 500, fridge: 40, idle: 0, charger: 7000, lamp: 5 };
+        const DEVICES = [
+            breaker("lights", { areaIds: ["a", "b"] }), device("heater"), breaker("off"), device("tv"),
+            breaker("kettle", { children: [device("boiler", { children: [device("pump")] })] }), device("fridge"), device("idle"), device("charger"),
+            device("lamp", { switchEntityId: "light.lamp" }),
+        ];
+        const HOUSE = Object.values(POWERS).reduce((sum, power) => sum + power, 0);
+        const openHouse = (values: Parameters<typeof statesOf>[0] = {}) => open(DEVICES, {
+            ...Object.fromEntries(Object.entries(POWERS).map(([id, power]) => [`sensor.${id}`, power])),
+            "sensor.boiler": 450, "sensor.pump": 50, "switch.lights": "on", "switch.kettle": "on", "switch.off": "off", "light.lamp": "off",
+            "sensor.house": HOUSE + 28, ...values,
+        }).model;
+        const select = (id: string): ElectricitySelection => ({ list: "consumers", type: "device", id });
+        /** The rows in the list, and how many are left out: all, those that are off. */
+        const listed = (model: ReturnType<typeof openHouse>, { narrow = false, showsAll = false } = {}, selection?: ElectricitySelection) => {
+            const { sections, hiddenCount, hiddenOffCount, isLong } = getConsumers(model, { narrow, showsAll }, selection);
+            return [sections.map(({ heading, nodes }) => heading === "consumer" ? idsOf(nodes)[0] : "unexplained"), isLong && [hiddenCount, hiddenOffCount]];
+        };
+        const using = ["charger", "heater", "kettle", "tv", "lights", "fridge", "lamp"];
+
+        test("the top-level devices by power: five beside the plan, all that use some and the unexplained rest under it", () => {
+            const model = openHouse();
+            expect(listed(model)).toEqual([using.slice(0, 5), [4, 1]]);
+            // The lamp is off and uses some
+            expect(listed(model, { narrow: true })).toEqual([[...using, "unexplained"], [2, 1]]);
+            for (const narrow of [false, true]) {
+                expect(listed(model, { narrow, showsAll: true })).toEqual([[...using, "unexplained", "off", "idle"], [0, 0]]);
+            }
+            // A row names its rooms and has the number of those under it
+            const { sections } = getConsumers(model, { narrow: false, showsAll: false });
+            expect(sections[4].nodes[0].notes).toEqual([{ type: "rooms", areaIds: ["a", "b"] }]);
+            expect(sections.map(({ nodes }) => nodes[0].count)).toEqual([0, 0, 2, 0, 0]);
+        });
+
+        test("the order follows the power, also of a device without a reading of its own", () => {
+            const { model } = open([device("tv"), device("plug", { powerEntityId: null, children: [device("pc")] }), device("gone")], { "sensor.tv": 100, "sensor.pc": 150 });
+            expect(listed(model)).toEqual([["plug", "tv", "gone"], false]);
+            expect(listed(openHouse({ "sensor.fridge": 8000 }))[0]).toEqual(["fridge", "charger", "heater", "kettle", "tv"]);
+        });
+
+        test("the one with the selection stays listed with everything under it", () => {
+            const kettle = ["kettle", [["boiler", ["pump"]]]];
+            const model = openHouse({ "sensor.kettle": 45, "sensor.boiler": 40, "sensor.pump": 30, "sensor.tv": 120, "sensor.fridge": 50 });
+            expect(listed(model)[0]).toEqual(["charger", "heater", "tv", "lights", "fridge"]);
+            for (const id of ["kettle", "boiler", "pump"]) {
+                expect(listed(model, {}, select(id))).toEqual([["charger", "heater", "tv", "lights", "fridge", kettle], [3, 1]]);
+            }
+            const idle = openHouse({ "sensor.kettle": 0, "sensor.boiler": 0, "sensor.pump": 0 });
+            expect(listed(idle, { narrow: true }, select("pump"))).toEqual([[...using.filter((id) => id !== "kettle"), "unexplained", kettle], [2, 1]]);
+            // Selected in another list it isn't open here
+            expect(listed(model, {}, { list: "boxes", type: "device", id: "pump" })).toEqual(listed(model));
+        });
+
+        test("the unexplained rest is from 1 W, and never the only row that is left out", () => {
+            const five = DEVICES.slice(0, 5);
+            const values = { "sensor.heater": 900, "sensor.tv": 110 };
+            const rest = (house?: number | string) => listed(open(five, { ...values, ...(house === undefined ? {} : { "sensor.house": house }) }).model);
+            expect(rest(1011)).toEqual([["heater", "tv", "unexplained", "lights", "off", "kettle"], false]);
+            for (const house of [undefined, "unavailable", 1010.9, 1010, 400]) {
+                expect(rest(house)).toEqual([["heater", "tv", "lights", "off", "kettle"], false]);
+            }
+            // The sixth one is hidden with it, and shown by a selection
+            const six = open([...five, device("last")], { ...values, "sensor.house": 1100 }).model;
+            expect(listed(six)).toEqual([["heater", "tv", "lights", "off", "kettle"], [1, 0]]);
+            expect(listed(six, {}, select("last"))).toEqual([["heater", "tv", "unexplained", "lights", "off", "kettle", "last"], false]);
+        });
+
+        test("with all listed, the open one alone is nothing to hide again", () => {
+            const isLong = (model: ReturnType<typeof openHouse>, narrow: boolean, id?: string) => listed(model, { narrow, showsAll: true }, id ? select(id) : undefined)[1] !== false;
+            const six = open([...DEVICES.slice(0, 5), device("last")], { "sensor.heater": 900 }).model;
+            const oneIdle = open([device("tv"), device("last")], { "sensor.tv": 110 }).model;
+            for (const [model, narrow, other] of [[six, false, "heater"], [oneIdle, true, "tv"]] as const) {
+                expect([isLong(model, narrow), isLong(model, narrow, other), isLong(model, narrow, "last")]).toEqual([true, true, false]);
+            }
+        });
+
+        test("one that can't be reached is ranked and listed by the power it has or that is under it, one that is off isn't", () => {
+            for (const meter of ["unavailable", 3000]) {
+                const model = openHouse({
+                    "switch.kettle": "unavailable", "sensor.kettle": meter, "sensor.boiler": 3000, "sensor.off": 5000, "sensor.house": HOUSE + 7528,
+                });
+                expect(listed(model)).toEqual([["charger", "kettle", "heater", "tv", "lights"], [4, 1]]);
+                expect(listed(model, { narrow: true })).toEqual([["charger", "kettle", "heater", "tv", "lights", "fridge", "lamp", "unexplained"], [2, 1]]);
+                expect(getConsumers(model, { narrow: true, showsAll: false }).sections[1].nodes[0].status).toEqual({ text: "unreachable", power: null, tone: "off" });
+            }
+        });
+
+        test("a watt under a breaker is explained once", () => {
+            const model = open([breaker("x", { children: [device("tv")] })], { "switch.x": "on", "sensor.x": 100, "sensor.tv": 80, "sensor.house": 130 }).model;
+            const [, rest] = getConsumers(model, { narrow: false, showsAll: false }).sections;
+            expect(rest.heading).toEqual({ unexplained: { power: 30, isEstimated: false } });
+        });
+
+        test("a second tap ends at the consumer, also when it is in a box", () => {
+            const { model } = open([inBox("one", breaker("x", { children: [device("tv")] }))], {}, { boxes: [box("one")] });
+            expect(getSelectionAbove(model, select("tv"))).toEqual(select("x"));
+            expect(getSelectionAbove(model, select("x"))).toBeUndefined();
+        });
+    });
+
     test.describe("a search", () => {
         const [inA, inB] = [{ areaIds: ["a"] }, { areaIds: ["b"] }];
         const HOUSE = [
@@ -1229,12 +1341,12 @@ test.describe("the place of an element", () => {
 });
 
 test.describe("the options", () => {
-    const defaults = { position: "bottom_right", offset_x: "2%", offset_y: "3%", show_power: true, return_after: 2, limits: [50, 300, 1000] };
+    const defaults = { position: "bottom_right", offset_x: "2%", offset_y: "3%", show_power: true, return_after: 2, limits: [50, 300, 1000], panel_width: 380, panel_height: 56 };
 
     test("an option that is missing or empty in YAML takes its default", () => {
         expect(getElectricityViewOptions()).toEqual(defaults);
         expect(getElectricityViewOptions(null)).toEqual(defaults);
-        const empty = { position: null, offset_x: null, offset_y: null, show_power: null, return_after: null, limits: null } as any;
+        const empty = { position: null, offset_x: null, offset_y: null, show_power: null, return_after: null, limits: null, panel_width: null, panel_height: null } as any;
         expect(getElectricityViewOptions(empty)).toEqual(defaults);
         expect(getElectricityViewOptions({ position: "top_left", offset_x: 0, show_power: false, return_after: 0 }))
             .toEqual({ ...defaults, position: "top_left", offset_x: 0, show_power: false, return_after: 0 });
@@ -1256,6 +1368,18 @@ test.describe("the options", () => {
         expect(limits([10, 20])).toEqual([10, 20, 1000]);
         expect(limits([10, null, 30])).toEqual([10, 300, 30]);
         expect(limits([10, 20, 30, 40])).toEqual([10, 20, 30]);
+    });
+
+    test("the panel's size is kept within what the card has space for", () => {
+        const size = (value: number, card: { width: number; height: number }, narrow: boolean) => limitPanelSize(value, getPanelLimits(card, narrow));
+        const { panel_width, panel_height } = getElectricityViewOptions({ panel_width: 500, panel_height: 70 });
+        const [wide, phone, low] = [{ width: 1280, height: 800 }, { width: 390, height: 800 }, { width: 390, height: 200 }];
+        expect([panel_width, 100, 2000].map((value) => size(value, wide, false))).toEqual([500, 300, 832]);
+        expect(size(700, { width: 800, height: 800 }, false)).toBe(520);
+        expect([panel_height, 10, 95].map((value) => size(value, phone, true))).toEqual([70, 25, 85]);
+        // At least 160 px
+        expect([56, 82, 95].map((value) => size(value, low, true))).toEqual([80, 82, 85]);
+        expect(size(56, { width: 390, height: 160 }, true)).toBe(100);
     });
 });
 

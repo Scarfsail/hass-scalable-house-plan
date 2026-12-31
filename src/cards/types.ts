@@ -118,6 +118,8 @@ export interface ElectricityViewConfig {
     show_power?: boolean;    // The house's watts in the switch on the plan
     return_after?: number;   // Minutes after the last touch, 0 = never
     limits?: number[];       // W from which a room is yellow, orange and red
+    panel_width?: number;    // Beside the plan: px. Both sizes apply until the user drags the panel's edge.
+    panel_height?: number;   // Under the plan: % of the card's height
 }
 
 /**
