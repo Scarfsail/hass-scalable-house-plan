@@ -116,6 +116,7 @@ export interface ElectricityViewConfig {
     offset_x?: number | string;  // Distance from the side: picture pixels, or "2%" of the plan's width
     offset_y?: number | string;  // Distance from the top or bottom: picture pixels, or "3%" of the plan's height
     show_power?: boolean;    // The house's watts in the switch on the plan
+    show_sources?: boolean;  // Helman's pills of the house's sources in the panel
     return_after?: number;   // Minutes after the last touch, 0 = never
     limits?: number[];       // W from which a room is yellow, orange and red
     panel_width?: number;    // Beside the plan: px. Both sizes apply until the user drags the panel's edge.

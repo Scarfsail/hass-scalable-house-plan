@@ -22,7 +22,14 @@ import {
     type PowerTotal,
 } from "../utils/electricity";
 import { NARROW_CARD_PX, getPanelLimits, limitPanelSize, readPanelMemory, savePanelMemory, type PanelMemory } from "../utils/electricity-panel";
-import { HELMAN_ENTITY_DETAIL_TAG, loadHelmanAreas, loadHelmanElectricity, loadHelmanEntityIds, type ElectricityTree } from "../utils/helman";
+import {
+    HELMAN_ENTITY_DETAIL_TAG,
+    loadHelmanAreas,
+    loadHelmanElectricity,
+    loadHelmanEntityIds,
+    type ElectricityTree,
+    type HelmanDetailTarget,
+} from "../utils/helman";
 import { watchHassRestart } from "../utils/restart-reload";
 import "../components/door-window-detail-shp";
 import "../components/electricity-divider-shp";
@@ -125,7 +132,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     @state() private _selectedElementKey: string | null = null;
     @state() private _selectedBoundaryPointIndex: number | null = null;
     @state() private _hass?: HomeAssistant;
-    @state() private _helmanEntityId?: string;  // Entity whose Helman device detail is open
+    @state() private _helmanDetail?: HelmanDetailTarget;  // The entity or the node whose Helman detail is open
     @state() private _doorWindowDetail?: { entityId: string; controlEntityId?: string };  // Door/window whose popup is open
     @state() private _electricityTree?: ElectricityTree;  // Missing without Helman: no switch and no view
     @state() private _electricityView = false;
@@ -448,7 +455,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
             cleanupDragControllers();
         }
 
-        if (changedProperties.has('_electricityView') || changedProperties.has('_helmanEntityId')) {
+        if (changedProperties.has('_electricityView') || changedProperties.has('_helmanDetail')) {
             this._restartReturnTimer();
         }
 
@@ -511,11 +518,12 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
             return html`<div>Config is not defined</div>`;
         }
 
-        const helmanDetailHtml = this._helmanEntityId ? html`
+        const helmanDetailHtml = this._helmanDetail ? html`
             <helman-entity-detail
                 .hass=${this._hass}
-                .entityId=${this._helmanEntityId}
-                @closed=${(e: Event) => { if (e.target === e.currentTarget) this._helmanEntityId = undefined; }}
+                .entityId=${this._helmanDetail.entityId}
+                .node=${this._helmanDetail.node}
+                @closed=${(e: Event) => { if (e.target === e.currentTarget) this._helmanDetail = undefined; }}
             ></helman-entity-detail>
         ` : nothing;
 
@@ -653,6 +661,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
                 .electricity=${electricity}
                 .config=${this.config}
                 .limits=${this._electricityOptions.limits}
+                .showSources=${this._electricityOptions.show_sources}
                 .narrow=${isNarrow}
                 .selection=${this._selection}
                 .onSelect=${this._selectInPanel}
@@ -811,7 +820,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
     private _restartReturnTimer = () => {
         this._clearReturnTimer();
         const minutes = this._electricityOptions.return_after;
-        if (!this._electricityView || this._helmanEntityId || !minutes || !this.isConnected) return;
+        if (!this._electricityView || this._helmanDetail || !minutes || !this.isConnected) return;
         this._returnTimer = window.setTimeout(this._returnToNormalPlan, minutes * 60_000);
     };
 
@@ -965,6 +974,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         window.addEventListener('pointerdown', this._restartReturnTimer, true);
         window.addEventListener('input', this._restartReturnTimer, true);
         this.addEventListener('hass-more-info', this._handleMoreInfo);
+        this.addEventListener('helman-open-node', this._handleOpenNode);
         this.addEventListener('shp-door-window-detail', this._handleDoorWindowDetail);
 
         this._flushHass();
@@ -989,6 +999,7 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         window.removeEventListener('pointerdown', this._restartReturnTimer, true);
         window.removeEventListener('input', this._restartReturnTimer, true);
         this.removeEventListener('hass-more-info', this._handleMoreInfo);
+        this.removeEventListener('helman-open-node', this._handleOpenNode);
         this.removeEventListener('shp-door-window-detail', this._handleDoorWindowDetail);
     }
 
@@ -1075,7 +1086,13 @@ export class ScalableHousePlan extends LitElement implements LovelaceCard {
         if (shpSkipHelman || !this._helmanEntityIds.has(entityId)) return;
         if (event.composedPath().some((node) => (node as Element).localName === HELMAN_ENTITY_DETAIL_TAG)) return;
         event.stopPropagation();
-        this._helmanEntityId = entityId;
+        this._helmanDetail = { entityId };
+    };
+
+    // A tap on Helman's house icon or on one of its source pills in the electricity panel
+    private _handleOpenNode = (event: Event) => {
+        event.stopPropagation();
+        this._helmanDetail = (event as CustomEvent<HelmanDetailTarget>).detail;
     };
 
     // A tap on a door/window opens its popup above every view

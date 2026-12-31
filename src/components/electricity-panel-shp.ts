@@ -20,6 +20,7 @@ import {
     type TreeSection,
 } from "../utils/electricity";
 import { readPanelMemory, savePanelMemory } from "../utils/electricity-panel";
+import { hasHelmanHouseStatus } from "../utils/helman";
 import { wordsOf, type NameMatch } from "../utils/name-search";
 import { electricityStyles, renderPower } from "./electricity-ui";
 import type { ElectricityTreeElement } from "./electricity-tree-shp";
@@ -61,6 +62,21 @@ export class ElectricityPanel extends LitElement {
             min-height: 60px;
             padding: 8px 6px;
             background: var(--card-background-color);
+        }
+
+        /* Helman's icon in place of the title. Its halo reaches 26 px past it, and the panel would cut it at its edge. */
+        .header.with-icon {
+            padding: 26px 6px 8px 16px;
+        }
+
+        .header helman-house-status {
+            flex: none;
+        }
+
+        .sources {
+            position: relative;
+            z-index: 2;
+            margin: 0 6px 8px;
         }
 
         /* A long name of the house mode is cut instead of it */
@@ -244,6 +260,8 @@ export class ElectricityPanel extends LitElement {
     @property({ attribute: false }) public electricity!: ElectricityModel;
     @property({ attribute: false }) public config!: ScalableHousePlanConfig;
     @property({ attribute: false }) public limits!: number[];
+    /** The pills of the house's sources, from a Helman that has them. */
+    @property({ type: Boolean }) public showSources = true;
     /** Under the plan. */
     @property({ type: Boolean }) public narrow = false;
     @property({ attribute: false }) public selection?: ElectricitySelection;
@@ -318,15 +336,18 @@ export class ElectricityPanel extends LitElement {
                 </div>
             `;
         }
+        const hasStatus = hasHelmanHouseStatus();
         return html`
-            <div class="header">
-                ${title}
+            <div class="header ${hasStatus ? "with-icon" : ""}">
+                ${hasStatus ? html`<helman-house-status variant="house" .hass=${this.hass}></helman-house-status>` : title}
                 <button class="search-open" title=${this._localize("electricity.search")} @click=${() => this._setSearch("", "input")}>
                     <ha-icon icon="mdi:magnify"></ha-icon>
                 </button>
                 ${this._renderHouseMode()}
                 ${total}
             </div>
+            ${hasStatus && this.showSources
+                ? html`<helman-house-status class="sources" variant="sources" .hass=${this.hass}></helman-house-status>` : nothing}
         `;
     }
 
@@ -351,17 +372,16 @@ export class ElectricityPanel extends LitElement {
         `;
     }
 
-    /** What the search lists instead of the normal lists: the rooms, and the boxes with their devices. */
+    /** What the search lists instead of the normal lists: in the same order what it has found for each of them. */
     private _renderFound(matches: ElectricityMatches) {
-        const { rooms, match } = matches;
-        const boxes = getFoundSections(this.electricity, matches, this.selection);
-        if (rooms.length + boxes.length === 0) {
+        const { rooms, devices, boxes, match } = matches;
+        if (rooms.length + devices.size + boxes.size === 0) {
             return html`<div class="no-match">${this._localize("electricity.search_none").replace("{text}", () => this._searchText!.trim())}</div>`;
         }
+        const found = getFoundSections(this.electricity, this.hass, this.config, matches, this.selection);
         return html`
             <div class="found">
-                ${this._renderFoundList("rooms", getPlaceSections(this.electricity, this.hass, this.config, rooms, this.selection), match)}
-                ${this._renderFoundList("boxes", boxes, match)}
+                ${(["rooms", "consumers", "boxes"] as const).map((list) => this._renderFoundList(list, found[list], match))}
             </div>
         `;
     }
@@ -485,6 +505,7 @@ export class ElectricityPanel extends LitElement {
                 .list=${list}
                 .selection=${this.selection}
                 .onSelect=${this._select}
+                .onOpenBox=${this._openBox}
                 .match=${match}
             ></electricity-tree-shp>
         `;
@@ -530,6 +551,14 @@ export class ElectricityPanel extends LitElement {
     private _select = (selection: ElectricitySelection | undefined, row: HTMLElement) => {
         this._tapped = { row, top: row.getBoundingClientRect().top };
         this.onSelect(selection);
+    };
+
+    /** From a room to a box that is in it, in the normal list. */
+    private _openBox = (id: string) => {
+        this.endSearch();
+        // Known already when the end of the search opens the list with the selection
+        this.selection = { list: "boxes", type: "box", id };
+        this.onSelect(this.selection);
     };
 
     /** Keeps the tapped row under the finger when something above it has closed, then shows what the tap has opened. */

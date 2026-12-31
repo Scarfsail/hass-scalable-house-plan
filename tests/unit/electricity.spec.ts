@@ -24,6 +24,7 @@ import {
     getSelectionAbove,
     keepSelection,
     searchElectricity,
+    type BoxReading,
     type DeviceNode,
     type DeviceState,
     type ElectricitySelection,
@@ -788,11 +789,12 @@ test.describe("a room's tree", () => {
                 .toEqual([false, false, false, false, false, false, false]);
         });
 
-        test("keeps a consumer and what is under it, also in no box; a search has it under its box", () => {
+        test("keeps a consumer and what is under it, also in no box; a search only one that matches by its own name", () => {
             const inConsumers = (id: string) => ({ list: "consumers", type: "device", id }) as const;
             expect(["lights", "lamp", "tv", "light.x", "gone"].map((id) => isKept(inConsumers(id)))).toEqual([true, true, true, false, false]);
             const matches = searchElectricity(model, hass, { rooms }, "lamp")!;
-            expect(keepSelection(model, hass, { rooms }, inConsumers("lamp"), matches)).toEqual({ list: "boxes", type: "device", id: "lamp" });
+            const lamp = inConsumers("lamp");
+            expect(keepSelection(model, hass, { rooms }, lamp, matches)).toBe(lamp);
             expect(keepSelection(model, hass, { rooms }, inConsumers("lights"), matches)).toBeUndefined();
         });
 
@@ -929,7 +931,13 @@ test.describe("a room's tree", () => {
             expect(model.boxes.map(({ fedBy, feeds, roomIndex }) => [fedBy?.box.id, feeds.map(({ box }) => box.id), roomIndex])).toEqual([
                 [undefined, ["middle"], 0], ["main", ["last"], undefined], ["middle", [], 2], [undefined, [], undefined],
             ]);
-            expect(model.rooms.map((result) => result!.hasBox)).toEqual([true, false, true, false, false]);
+            expect(model.rooms.map((result) => result!.boxes.map(({ box }) => box.id))).toEqual([["main"], [], ["last"], [], []]);
+        });
+
+        test("a room has all boxes in its area, in Helman's order, also when another one uses more", () => {
+            const boxes = [box("one", { areaId: "b" }), box("two", { areaId: "a" }), box("three", { areaId: "b" })];
+            const { model } = open([inBox("three", device("charger"))], { "sensor.charger": 3000 }, { boxes });
+            expect(model.rooms.map((result) => result!.boxes.map(({ box }) => box.id))).toEqual([["two"], ["one", "three"], [], [], []]);
         });
 
         test("a box's total has its own devices whatever their state, not those of the boxes it feeds", () => {
@@ -943,6 +951,31 @@ test.describe("a room's tree", () => {
             expect(model.boxes.map(({ total }) => total)).toEqual([
                 { power: 140, isEstimated: false }, { power: 0, isEstimated: false }, { power: 3000, isEstimated: true }, null, null,
             ]);
+        });
+
+        test("a box is on when anything in it is, also under another device, but not by the boxes it feeds", () => {
+            const { model } = open([
+                inBox("main", breaker("x", { children: [device("tv")] })), inBox("main", device("plug", { switchEntityId: "switch.plug" })),
+                inBox("middle", breaker("gone", { children: [device("pump")] })), inBox("last", device("fridge")), inBox("grid", device("unmeasured", { powerEntityId: null })),
+            ], {
+                // Behind the cut the meters keep their old readings
+                "switch.x": "off", "sensor.x": 100, "sensor.tv": 30, "switch.plug": "off", "sensor.plug": 5,
+                "switch.gone": "unavailable", "sensor.pump": 0, "sensor.fridge": 0,
+            }, { boxes: [...CHAIN, box("empty")] });
+            expect(model.boxes.map(({ isOn }) => isOn)).toEqual([false, true, true, false, false]);
+        });
+
+        test("the list has the boxes by their watts, equal ones in Helman's order and those without a reading last", () => {
+            const [x, y, z] = ["x", "y", "z"].map((id) => inBox(id, device(id)));
+            const boxes = ["empty", "x", "y", "z", "unread"].map((id) => box(id));
+            const order = (values: Parameters<typeof statesOf>[0]) => {
+                const { model } = open([x, y, z, inBox("unread", device("gone"))], values, { boxes });
+                // The way on the plan needs them in Helman's
+                expect(model.boxes.map(({ box }) => box.id)).toEqual(["empty", "x", "y", "z", "unread"]);
+                return outline(getBoxSections(model)).map(([id]) => id);
+            };
+            expect(order({ "sensor.x": 20, "sensor.y": 3000, "sensor.z": 20 })).toEqual(["y", "x", "z", "empty", "unread"]);
+            expect(order({ "sensor.x": 0, "sensor.y": 10, "sensor.z": 500 })).toEqual(["z", "y", "x", "empty", "unread"]);
         });
 
         test("not reachable only when every breaker is, and nothing in the box uses power", () => {
@@ -1021,6 +1054,19 @@ test.describe("a room's tree", () => {
             }
             expect(listed({ list: "rooms", place: 0, type: "room" })).toEqual(closed);
             expect(listed({ list: "rooms", place: 0, type: "device", id: "tv" })).toEqual(closed);
+        });
+
+        test("the devices in a box are listed by what they use, equal ones in Helman's order, whatever the circuit", () => {
+            const { model } = open([
+                inBox("one", breaker("lights", { roomCircuit: ["lights"] })), inBox("one", breaker("sockets", { roomCircuit: ["sockets"] })), inBox("one", device("idle")),
+                inBox("one", breaker("gone", { children: [device("fridge")] })), inBox("one", device("charger")),
+            ], {
+                "switch.lights": "off", "sensor.lights": 900, "switch.sockets": "on", "sensor.sockets": 20, "sensor.idle": 0,
+                // It has no watts in its row
+                "switch.gone": "unavailable", "sensor.gone": "unavailable", "sensor.fridge": 60, "sensor.charger": 3000,
+            }, { boxes: [box("one")] });
+            const [{ nodes }] = getBoxSections(model, { list: "boxes", type: "box", id: "one" });
+            expect(idsOf(nodes)).toEqual(["charger", "gone", "sockets", "lights", "idle"]);
         });
 
         test("a room lists everything in it while it, or a device in it, is selected in that list", () => {
@@ -1218,34 +1264,36 @@ test.describe("a room's tree", () => {
             return under.length > 0 ? [device.id, under] : device.id;
         });
 
-        /** The found rooms and boxes with their rows. */
+        /** The found rooms, the consumers with their rows, and the boxes with theirs. */
         function find(text: string, selection?: ElectricitySelection) {
-            const { model, rooms, matches } = search(text);
+            const { model, hass, rooms, matches } = search(text);
             if (!matches) return undefined;
-            const boxes = getFoundSections(model, matches, selection)
-                .map(({ heading, nodes }) => [typeof heading === "object" && "box" in heading ? heading.box.id : heading, rowsOf(nodes)]);
+            const { consumers, boxes } = getFoundSections(model, hass, { rooms }, matches, selection);
             return {
                 ...(matches.rooms.length > 0 && { rooms: matches.rooms.map((index) => rooms[index].area) }),
-                ...(boxes.length > 0 && { boxes: Object.fromEntries(boxes) }),
+                ...(consumers.length > 0 && { consumers: consumers.flatMap(({ nodes }) => rowsOf(nodes)) }),
+                ...(boxes.length > 0 && { boxes: Object.fromEntries(boxes.map(({ heading, nodes }) => [(heading as BoxReading).box.id, rowsOf(nodes)])) }),
             };
         }
 
-        const LIGHT = { boxes: { main: [["lights", ["hallway light", "ceiling light"]]] } };
+        const LIGHT = { consumers: [["lights", ["hallway light", "ceiling light"]]] };
         const results: [title: string, text: string, expected: object | undefined][] = [
-            ["lamps under their breaker, the largest first", "lamp", { boxes: { main: [["lights", ["floor lamp", "attic lamp"]]] } }],
+            ["lamps under their breaker, the largest first", "lamp", { consumers: [["lights", ["floor lamp", "attic lamp"]]] }],
+            ["a device deep under a breaker, with all above it", "tv", { consumers: [["sockets", [["plug", ["tv"]]]]] }],
             ["a breaker that matches, with only the matching lamps", "light", LIGHT],
-            ["a breaker that matches alone", "lights", { boxes: { main: ["lights"] } }],
-            ["a box by its name", "main", { boxes: { main: [] } }],
+            ["a breaker that matches alone", "lights", { consumers: ["lights"] }],
+            ["a box by its name, not by the devices in it", "main", { boxes: { main: [] } }],
             ["a box with nothing in it", "spare", { boxes: { spare: [] } }],
-            ["a device in no box", "sauna", { boxes: { no_box: ["sauna"] } }],
+            ["a device in no box", "sauna", { consumers: ["sauna"] }],
             ["no device that Helman doesn't know", "garland", {}],
             ["rooms by power, also one that uses nothing", "room", { rooms: ["a", "d"] }],
             ["a room and a box", "garage", { rooms: ["c"], boxes: { "garage box": [] } }],
+            ["all three", "ar", { rooms: ["c"], consumers: ["charger"], boxes: { "garage box": [], spare: [] } }],
             ["a close spelling, when nothing matches exactly", "ligth", LIGHT],
-            ["no close spelling of a room beside a device", "sauna", { boxes: { no_box: ["sauna"] } }],
+            ["no close spelling of a room beside a device", "sauna", { consumers: ["sauna"] }],
             ["no close spelling of a device beside a room", "fauna", { rooms: ["e"] }],
-            ["both when neither matches exactly", "auna", { rooms: ["e"], boxes: { no_box: ["sauna"] } }],
-            ["both by a close spelling", "xauna", { rooms: ["e"], boxes: { no_box: ["sauna"] } }],
+            ["both when neither matches exactly", "auna", { rooms: ["e"], consumers: ["sauna"] }],
+            ["both by a close spelling", "xauna", { rooms: ["e"], consumers: ["sauna"] }],
             ["never other things", "other", {}],
             ["no match", "xyz", {}],
             ["no word", "  ", undefined],
@@ -1258,32 +1306,43 @@ test.describe("a room's tree", () => {
 
         const LIGHTS_WHOLE = ["lights", ["floor lamp", "hallway light", "attic lamp", "ceiling light", "other things"]];
         const PLUG = ["plug", ["tv", "other things"]];
-        const FOUND = LIGHT.boxes.main[0];
-        const taps: [title: string, text: string, type: "device" | "box", id: string, inMain: unknown[]][] = [
-            ["a box: the rows directly in it", "light", "box", "main", [FOUND, "sockets"]],
-            ["a breaker: everything under it", "light", "device", "lights", [LIGHTS_WHOLE]],
-            ["a found plug: everything under it", "plug", "device", "plug", [["sockets", [PLUG]]]],
-            ["a found lamp: nothing more", "light", "device", "hallway light", [FOUND]],
-            ["a lamp that is no match: everything on its breaker", "light", "device", "attic lamp", [LIGHTS_WHOLE]],
-            ["a device under a plug, that is no match", "plug", "device", "tv", [["sockets", [PLUG]]]],
-            ["a breaker of a selected box, that is no match", "light", "device", "sockets", [FOUND, ["sockets", [PLUG]]]],
+        const taps: [title: string, text: string, id: string, consumers: unknown[]][] = [
+            ["a breaker: everything under it", "light", "lights", [LIGHTS_WHOLE]],
+            ["a found plug: everything under it", "plug", "plug", [["sockets", [PLUG]]]],
+            ["a found lamp: nothing more", "light", "hallway light", LIGHT.consumers],
+            ["a lamp that is no match: everything on its breaker", "light", "attic lamp", [LIGHTS_WHOLE]],
+            ["a device under a plug, that is no match", "plug", "tv", [["sockets", [PLUG]]]],
         ];
-        for (const [title, text, type, id, main] of taps) {
+        for (const [title, text, id, consumers] of taps) {
             test(`a tap lists more, on ${title}`, () => {
-                expect(find(text, { list: "boxes", type, id })).toEqual({ boxes: { main } });
-                // Not one in a room
-                if (type === "device") expect(find(text, { list: "rooms", place: 0, type, id })).toEqual(find(text));
+                expect(find(text, { list: "consumers", type: "device", id })).toEqual({ consumers });
+                // Not one in a room or in a box
+                expect(find(text, { list: "rooms", place: 0, type: "device", id })).toEqual(find(text));
+                expect(find(text, { list: "boxes", type: "device", id })).toEqual(find(text));
             });
         }
 
-        test("the rows keep their number and their watts", () => {
-            const { model, matches } = search("light");
-            const [main] = getFoundSections(model, matches!);
-            // The whole box, and all four lamps with other things
-            expect([main.count, main.nodes[0].count, main.nodes[0].status.power?.power]).toEqual([2, 5, 40]);
+        test("a found box opens as in the normal list, whatever matches in it", () => {
+            expect(find("main", { list: "boxes", type: "box", id: "main" })).toEqual({ boxes: { main: ["sockets", "lights"] } });
+            expect(find("main", { list: "boxes", type: "device", id: "tv" })).toEqual({ boxes: { main: [["sockets", [PLUG]], "lights"] } });
         });
 
-        test("a changed text keeps a box or a device where it finds it by its own name", () => {
+        test("the consumers and the boxes are listed by their watts, those without a reading last", () => {
+            const { model, hass, rooms, matches } = search("a");
+            const { consumers, boxes } = getFoundSections(model, hass, { rooms }, matches!);
+            expect(consumers.map(({ nodes }) => nodes[0].device.id)).toEqual(["charger", "lights", "sauna"]);
+            // Main has 130 W and the spare one nothing
+            expect(outline(boxes).map(([id]) => id)).toEqual(["garage box", "main", "spare"]);
+        });
+
+        test("the rows keep their number, their watts and their rooms", () => {
+            const { model, hass, rooms, matches } = search("light");
+            const [{ nodes: [lights] }] = getFoundSections(model, hass, { rooms }, matches!).consumers;
+            // All four lamps with other things
+            expect([lights.count, lights.status.power?.power, lights.notes]).toEqual([5, 40, [{ type: "rooms", areaIds: ["a", "b"] }]]);
+        });
+
+        test("a changed text keeps a box or a consumer where it finds it by its own name", () => {
             const lists: [type: "box" | "device", id: string, text: string, isKept: boolean][] = [
                 ["device", "ceiling light", "light", true],
                 ["device", "ceiling light", "ligth", true],
@@ -1297,13 +1356,13 @@ test.describe("a room's tree", () => {
             ];
             for (const [type, id, text, isKept] of lists) {
                 const { model, hass, rooms, matches } = search(text);
-                const selection: ElectricitySelection = { list: "boxes", type, id };
+                const selection: ElectricitySelection = type === "box" ? { list: "boxes", type, id } : { list: "consumers", type, id };
                 // A new object would scroll to it
                 expect(keepSelection(model, hass, { rooms }, selection, matches), `${id}, ${text}`).toBe(isKept ? selection : undefined);
             }
         });
 
-        test("a changed text keeps an open room by its own name, and moves a device that matches from another one under its box", () => {
+        test("a changed text keeps an open room by its own name, and moves a device that matches from another one to the consumers", () => {
             const keep = (text: string, selection: ElectricitySelection) => {
                 const { model, hass, rooms, matches } = search(text);
                 return keepSelection(model, hass, { rooms }, selection, matches);
@@ -1313,13 +1372,19 @@ test.describe("a room's tree", () => {
             expect([keep("living", living), keep("kitchen", living), keep("shared", shared)]).toEqual([living, undefined, undefined]);
 
             const inLiving = (id: string): ElectricitySelection => ({ list: "rooms", place: 0, type: "device", id });
-            const underBox = (id: string): ElectricitySelection => ({ list: "boxes", type: "device", id });
+            const inConsumers = (id: string): ElectricitySelection => ({ list: "consumers", type: "device", id });
             expect(keep("living", inLiving("ceiling light"))).toEqual(inLiving("ceiling light"));
-            expect(keep("light", inLiving("ceiling light"))).toEqual(underBox("ceiling light"));
+            expect(keep("light", inLiving("ceiling light"))).toEqual(inConsumers("ceiling light"));
             expect(keep("lamp", inLiving("ceiling light"))).toBeUndefined();
-            expect(keep("light", { list: "rooms", place: "shared", type: "device", id: "lights" })).toEqual(underBox("lights"));
+            expect(keep("light", { list: "rooms", place: "shared", type: "device", id: "lights" })).toEqual(inConsumers("lights"));
             // Helman doesn't know it
             expect([keep("living", inLiving("switch.garland")), keep("garland", inLiving("switch.garland"))]).toEqual([inLiving("switch.garland"), undefined]);
+
+            // The same for a device in a box
+            const inMain: ElectricitySelection = { list: "boxes", type: "device", id: "ceiling light" };
+            expect(keep("main", inMain)).toBe(inMain);
+            expect(keep("light", inMain)).toEqual(inConsumers("ceiling light"));
+            expect(keep("lamp", inMain)).toBeUndefined();
         });
     });
 });
@@ -1341,15 +1406,15 @@ test.describe("the place of an element", () => {
 });
 
 test.describe("the options", () => {
-    const defaults = { position: "bottom_right", offset_x: "2%", offset_y: "3%", show_power: true, return_after: 2, limits: [50, 300, 1000], panel_width: 380, panel_height: 56 };
+    const defaults = { position: "bottom_right", offset_x: "2%", offset_y: "3%", show_power: true, show_sources: true, return_after: 2, limits: [50, 300, 1000], panel_width: 380, panel_height: 56 };
 
     test("an option that is missing or empty in YAML takes its default", () => {
         expect(getElectricityViewOptions()).toEqual(defaults);
         expect(getElectricityViewOptions(null)).toEqual(defaults);
-        const empty = { position: null, offset_x: null, offset_y: null, show_power: null, return_after: null, limits: null, panel_width: null, panel_height: null } as any;
+        const empty = { position: null, offset_x: null, offset_y: null, show_power: null, show_sources: null, return_after: null, limits: null, panel_width: null, panel_height: null } as any;
         expect(getElectricityViewOptions(empty)).toEqual(defaults);
-        expect(getElectricityViewOptions({ position: "top_left", offset_x: 0, show_power: false, return_after: 0 }))
-            .toEqual({ ...defaults, position: "top_left", offset_x: 0, show_power: false, return_after: 0 });
+        expect(getElectricityViewOptions({ position: "top_left", offset_x: 0, show_power: false, show_sources: false, return_after: 0 }))
+            .toEqual({ ...defaults, position: "top_left", offset_x: 0, show_power: false, show_sources: false, return_after: 0 });
     });
 
     test("an offset is pixels, or percent with %; anything else takes the default", () => {

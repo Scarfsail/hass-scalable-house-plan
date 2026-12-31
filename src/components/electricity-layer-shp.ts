@@ -173,7 +173,7 @@ export class ElectricityLayer extends LitElement {
     private _renderLabel(room: Room, index: number) {
         const electricity = this.electricity[index];
         if (!electricity) return nothing;
-        const { total, largest, withoutPower, hasBox } = electricity;
+        const { total, largest, withoutPower, boxes } = electricity;
         const hasPower = getPowerLevel(total.power, this.limits) >= (this.narrow ? 2 : 1);
         const { x, y } = calculatePolygonLabelPoint(room.boundary);
         const { scaleX, scaleY } = this.scale;
@@ -190,7 +190,7 @@ export class ElectricityLayer extends LitElement {
                         ${withoutPower.map((circuit) => html`<ha-icon icon=${WITHOUT_POWER_ICONS[circuit]}></ha-icon>`)}
                     </div>
                 ` : nothing}
-                ${hasBox ? html`<ha-icon class="box" icon=${BOX_ICON}></ha-icon>` : nothing}
+                ${boxes.length > 0 ? html`<ha-icon class="box" icon=${BOX_ICON}></ha-icon>` : nothing}
             </div>
         `;
     }

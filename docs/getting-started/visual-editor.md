@@ -13,7 +13,7 @@ The header switches between two modes:
 
 The first section holds the card-level options: the picture (URL, width, height), the [readability mode](../concepts/positioning.md#readability-mode), minimum and maximum scale, the [element scaling ratio](../concepts/positioning.md#element-scaling-in-the-room-detail), room backgrounds, real-time updates and the [dynamic room colours](../concepts/dynamic-colors.md). Every option is described in the [card options reference](../reference/card-options.md).
 
-The **Electricity view** section places the switch of the [electricity view](../concepts/electricity-view.md), shows or hides its watts on the plan, and sets the room colours, the time of the return and the size of the panel.
+The **Electricity view** section places the switch of the [electricity view](../concepts/electricity-view.md), shows or hides its watts on the plan and the energy sources in the panel, and sets the room colours, the time of the return and the size of the panel.
 
 ## Rooms
 

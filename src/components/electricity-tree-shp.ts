@@ -91,7 +91,7 @@ export class ElectricityTreeElement extends LitElement {
             margin-right: 5px;
         }
 
-        /* What isn't in Helman, or in no box */
+        /* What isn't in Helman, and the links to boxes */
         .caption,
         .empty {
             padding: 10px 8px 6px;
@@ -243,6 +243,8 @@ export class ElectricityTreeElement extends LitElement {
     @property({ attribute: false }) public selection?: ElectricitySelection;
     /** With the tapped row. */
     @property({ attribute: false }) public onSelect!: (selection: ElectricitySelection | undefined, row: HTMLElement) => void;
+    /** With the id of a box, from its link in a room. */
+    @property({ attribute: false }) public onOpenBox!: (id: string) => void;
     /** For the rows of a search: finds the parts of a name to highlight. */
     @property({ attribute: false }) public match?: NameMatch;
 
@@ -270,9 +272,6 @@ export class ElectricityTreeElement extends LitElement {
     // Private helper methods
     private _renderSection({ heading, nodes, unknown = [], count }: TreeSection) {
         const items = (shown: DeviceNode[]) => repeat(shown, ({ device }) => device.id, (node) => this._renderNode(node));
-        if (heading === "no_box") {
-            return html`<div class="section"><div class="caption">${this._localize("electricity.no_box")}</div>${items(nodes)}</div>`;
-        }
         if (heading === "consumer") {
             const [node] = nodes;
             const isOpen = this._wayIds.has(node.device.id) && this._getRowsUnder(node).length > 0;
@@ -287,14 +286,15 @@ export class ElectricityTreeElement extends LitElement {
             : nodes.some(({ device }) => this._wayIds.has(device.id));
         const isSelected = isRoom ? heading.place === this._openPlace && !hasSelectedDevice
             : this.selection?.type === "box" && this.selection.id === heading.box.id;
-        // A search lists a box with its matches, which doesn't open it
-        const isOpen = isSelected || (hasSelectedDevice && (isRoom || !this.match));
+        const isOpen = isSelected || hasSelectedDevice;
+        const boxes = isRoom && isOpen && heading.place !== "shared" ? this.electricity.rooms[heading.place]?.boxes ?? [] : [];
         return html`
             <div class="section ${isOpen ? "framed" : ""}">
                 ${this._renderHeading(isRoom ? this._getRoomRow(heading.place) : this._getBoxRow(heading), selection, count, isSelected, hasSelectedDevice)}
                 ${items(nodes)}
                 ${unknown.length > 0 ? html`<div class="caption">${this._localize("electricity.not_in_helman")}</div>${items(unknown)}` : nothing}
-                ${isRoom && isOpen && nodes.length + unknown.length === 0 ? html`<div class="empty">${this._localize("electricity.no_devices")}</div>` : nothing}
+                ${isRoom && isOpen && nodes.length + unknown.length + boxes.length === 0 ? html`<div class="empty">${this._localize("electricity.no_devices")}</div>` : nothing}
+                ${boxes.length > 0 ? html`<div class="caption">${this._localize("electricity.boxes")}</div>${boxes.map((reading) => this._renderBoxLink(reading))}` : nothing}
             </div>
         `;
     }
@@ -319,9 +319,9 @@ export class ElectricityTreeElement extends LitElement {
         };
     }
 
-    private _getBoxRow({ box, fedBy, isUnreachable, total }: BoxReading): HeadingRow {
+    private _getBoxRow({ box, fedBy, isOn, isUnreachable, total }: BoxReading): HeadingRow {
         return {
-            className: `box ${total && total.power >= USING_FROM_W ? "using" : ""}`, icon: BOX_ICON,
+            className: `box ${total && total.power >= USING_FROM_W ? "using" : ""} ${isOn ? "on" : ""}`, icon: BOX_ICON,
             name: box.displayName, value: total ? formatPower(total) : "—", power: total,
             note: isUnreachable ? this._localize("electricity.box_unreachable")
                 : fedBy ? this._localize("electricity.fed_by_box").replace("{box}", () => fedBy.box.displayName) : undefined,
@@ -353,6 +353,22 @@ export class ElectricityTreeElement extends LitElement {
                 ${mark ?? nothing}
                 ${value ? renderPower(value, undefined, this._localize) : nothing}
                 ${renderShareLine(power ?? null, null, this.electricity.house, this.limits)}
+            </div>
+        `;
+    }
+
+    /** Leads from the room to a box in it. Without watts, because they aren't part of the room's. */
+    private _renderBoxLink({ box, isOn }: BoxReading) {
+        const text = this._localize("electricity.open_box");
+        return html`
+            <div class="item">
+                <div class="row box-link" data-box-id=${box.id}>
+                    <button class="select" title=${text} aria-label="${text}: ${box.displayName}" @click=${() => this.onOpenBox(box.id)}>
+                        <ha-icon class=${isOn ? "on" : ""} icon=${BOX_ICON}></ha-icon>
+                        <span class="text"><span class="name">${renderName(box.displayName, this.match)}</span></span>
+                        <ha-icon icon="mdi:chevron-right"></ha-icon>
+                    </button>
+                </div>
             </div>
         `;
     }
@@ -442,9 +458,9 @@ export class ElectricityTreeElement extends LitElement {
         }
     }
 
-    /** A second tap goes one level up, and on the outermost row it closes it. In the boxes of a search it leaves only the matches. */
+    /** A second tap goes one level up, and on the outermost row it closes it. Among the consumers of a search it leaves only the matches. */
     private _select(event: Event, selection: ElectricitySelection, isSelected: boolean) {
-        const next = !isSelected ? selection : this.list === "boxes" && this.match ? undefined : getSelectionAbove(this.electricity, selection);
+        const next = !isSelected ? selection : this.list === "consumers" && this.match ? undefined : getSelectionAbove(this.electricity, selection);
         this.onSelect(next, (event.currentTarget as HTMLElement).closest<HTMLElement>(".row")!);
     }
 
@@ -458,7 +474,6 @@ export class ElectricityTreeElement extends LitElement {
 /** Stays the same while its row moves in the list. */
 function getSectionKey({ heading, nodes }: TreeSection): string | number {
     if (heading === "consumer") return nodes[0].device.id;
-    if (typeof heading !== "object") return heading;
     if ("unexplained" in heading) return "unexplained";
     return "place" in heading ? heading.place : heading.box.id;
 }

@@ -925,8 +925,27 @@ test.describe("Scalable House Plan - electricity view", () => {
     type List = "rooms" | "consumers" | "boxes";
     type FakeHelman = "older" | "failing" | "empty" | "tree";
 
-    async function installHelman(page: Page, helman: FakeHelman, tree = TREE): Promise<void> {
-        await page.evaluate(({ helman, tree, light }) => {
+    /** With `houseStatus` it is a Helman that has the house icon and the source pills. */
+    async function installHelman(page: Page, helman: FakeHelman, tree = TREE, houseStatus = false): Promise<void> {
+        await page.evaluate(({ helman, tree, light, houseStatus }) => {
+            if (houseStatus) {
+                // As high as Helman's: the icon with the largest halo, or the three pills
+                customElements.define("helman-house-status", class extends HTMLElement {
+                    connectedCallback() {
+                        const isIcon = this.getAttribute("variant") === "house";
+                        this.style.display = "block";
+                        this.attachShadow({ mode: "open" }).innerHTML = `<style>
+                            div { display: flex; gap: 6px; height: ${isIcon ? 40 : 30}px; }
+                            button { flex: 1; min-width: ${isIcon ? 40 : 0}px; padding: 0; border: 0; position: relative; }
+                            i { position: absolute; inset: -26px; pointer-events: none; }
+                        </style><div>${(isIcon ? ["house"] : ["solar", "battery", "grid"])
+                            .map((node) => `<button data-node=${node}>${isIcon ? "<i></i>" : ""}</button>`).join("")}</div>`;
+                        this.shadowRoot!.addEventListener("click", (event) => this.dispatchEvent(new CustomEvent("helman-open-node", {
+                            detail: { node: (event.target as HTMLElement).dataset.node }, bubbles: true, composed: true,
+                        })));
+                    }
+                });
+            }
             const entityIds = (devices: any[]): string[] => devices.flatMap((item) => [...item.entityIds, ...entityIds(item.children)]);
             const lookups: Record<string, () => Promise<unknown>> = {
                 failing: async () => { throw new Error("not ready"); },
@@ -938,14 +957,14 @@ test.describe("Scalable House Plan - electricity view", () => {
                 static entityIdsByArea = async () => new Map();
                 static electricityTree = lookups[helman];
             });
-        }, { helman, tree, light: LIGHT });
+        }, { helman, tree, light: LIGHT, houseStatus });
     }
 
     /** Open the plan with a fake Helman; without `helman` it is not installed. */
     async function setupElectricity(
         page: Page,
-        { helman = "tree", tree, options, rooms = ROOMS }:
-            { helman?: "missing" | FakeHelman; tree?: typeof TREE; options?: object; rooms?: object[] } = {},
+        { helman = "tree", tree, houseStatus, options, rooms = ROOMS }:
+            { helman?: "missing" | FakeHelman; tree?: typeof TREE; houseStatus?: boolean; options?: object; rooms?: object[] } = {},
     ): Promise<void> {
         // Helman's real bundle registers the same tag
         await page.route("**/helman_frontend/**", (route) => route.abort());
@@ -956,7 +975,7 @@ test.describe("Scalable House Plan - electricity view", () => {
             (document.querySelector("home-assistant") as any).hass.connection.ping = async () => {};
         });
         await push(page, STATES);
-        if (helman !== "missing") await installHelman(page, helman, tree);
+        if (helman !== "missing") await installHelman(page, helman, tree, houseStatus);
         await idle(page);
     }
 
@@ -1320,6 +1339,105 @@ test.describe("Scalable House Plan - electricity view", () => {
                 expect(mode.x + mode.width).toBeLessThanOrEqual(total.x);
                 expect(total.x + total.width).toBeLessThanOrEqual(header.x + header.width);
             }
+        });
+    });
+
+    test.describe("Helman's house icon and source pills", () => {
+        const icon = (page: Page) => panel(page).locator(".header helman-house-status[variant=house]");
+        const pills = (page: Page) => panel(page).locator("helman-house-status[variant=sources]");
+        const helmanDetail = (page: Page) => page.locator("helman-entity-detail");
+        const boxOf = async (target: Locator) => (await target.boundingBox())!;
+
+        test("the icon is in the place of the title and the pills are under it, except while searching", async ({ page }) => {
+            await setupElectricity(page, { houseStatus: true });
+            await select(page, "electricity");
+            for (const width of [1280, 390] as const) {
+                await resize(page, width);
+                await expect(icon(page)).toHaveCount(1);
+                await expect(pills(page)).toHaveCount(1);
+                await expect(panelTitle(page)).toHaveCount(0);
+                await expect(panel(page).locator(".header .total")).toHaveText("1.6 kW");
+                const [header, sources, list] = await Promise.all([panel(page).locator(".header"), pills(page), panel(page).locator(".list").first()].map(boxOf));
+                expect(sources.y).toBeGreaterThanOrEqual(header.y + header.height);
+                expect(sources.y + sources.height).toBeLessThanOrEqual(list.y);
+
+                await tap(page, panel(page).locator(".search-open"));
+                await expect(panelTitle(page)).toHaveText("Celý dům");
+                await expect(panel(page).locator("helman-house-status")).toHaveCount(0);
+                await tap(page, panel(page).locator(".search-close"));
+                await expect(pills(page)).toHaveCount(1);
+            }
+            // Both get every new state
+            await push(page, { "sensor.shp_house": power(-2000) });
+            await idle(page);
+            for (const status of [icon(page), pills(page)]) {
+                expect(await status.evaluate((el: any) => el.hass.states["sensor.shp_house"].state)).toBe("-2000");
+            }
+        });
+
+        test("show_sources: false hides only the pills", async ({ page }) => {
+            await setupElectricity(page, { houseStatus: true, options: { show_sources: false } });
+            await select(page, "electricity");
+            await expect(icon(page)).toHaveCount(1);
+            await expect(pills(page)).toHaveCount(0);
+            await setConfig(page, {});
+            await expect(pills(page)).toHaveCount(1);
+        });
+
+        test("an older Helman has the title and no pills", async ({ page }) => {
+            await setupElectricity(page, { options: { show_sources: true } });
+            await select(page, "electricity");
+            await expect(panelTitle(page)).toHaveText("Celý dům");
+            await expect(panel(page).locator("helman-house-status")).toHaveCount(0);
+        });
+
+        test("the header fits a panel 300 px wide with a long house mode, and the halo isn't cut", async ({ page }) => {
+            const houseModes = [{ id: "normal", option: "0", name: "Normal" }, { id: "night", option: "1", name: "Everybody is away", icon: "mdi:weather-night" }];
+            await setupElectricity(page, { houseStatus: true, options: { panel_width: 300 }, tree: { ...TREE, houseModeEntityId: "select.shp_mode", houseModes } });
+            await push(page, { "select.shp_mode": { state: "1" }, "sensor.shp_house": power(-10_100) });
+            await idle(page);
+            await select(page, "electricity");
+            await expect.poll(async () => (await boxOf(panel(page))).width).toBe(300);
+            const parts = await Promise.all([icon(page), ...[".search-open", ".house-mode", ".total"].map((part) => panel(page).locator(part))].map(boxOf));
+            for (const [index, part] of parts.slice(1).entries()) {
+                expect(part.x).toBeGreaterThanOrEqual(parts[index].x + parts[index].width);
+            }
+            const [area, halo, sources] = await Promise.all([panel(page), icon(page).locator("i"), pills(page)].map(boxOf));
+            for (const { x, width } of [parts[3], sources]) expect(x + width).toBeLessThanOrEqual(area.x + area.width - 10);
+            expect(await panel(page).evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+            // Under the panel's border
+            expect(halo.x).toBeGreaterThanOrEqual(area.x + 1);
+            expect(halo.y).toBeGreaterThanOrEqual(area.y);
+        });
+
+        test("they scroll away with the header", async ({ page }) => {
+            await page.setViewportSize({ width: 390, height: 500 });
+            await setupElectricity(page, { houseStatus: true });
+            await select(page, "electricity");
+            await panel(page).evaluate((el) => { el.scrollTop = el.scrollHeight; });
+            const [area, sources, stuck] = await Promise.all([panel(page), pills(page), tabs(page)].map(boxOf));
+            expect(sources.y + sources.height).toBeLessThanOrEqual(stuck.y);
+            expect(stuck.y).toBe(area.y + 1);
+        });
+
+        test("a tap opens Helman's detail of the house or the source, and the return to the normal plan waits for it", async ({ page }) => {
+            await setupElectricity(page, { houseStatus: true });
+            await select(page, "electricity");
+            await tapRoom(page, 0);
+            for (const node of ["house", "solar", "battery", "grid"]) {
+                await tap(page, panel(page).locator(`helman-house-status [data-node=${node}]`));
+                await expect(helmanDetail(page)).toHaveJSProperty("node", node);
+                await expect(helmanDetail(page)).toHaveJSProperty("entityId", undefined);
+                expect(await returnTimerRuns(page)).toBe(false);
+                await page.clock.runFor(10 * 60_000);
+                await expectOpen(page, livingRoom.name);
+
+                await helmanDetail(page).evaluate((el) => el.dispatchEvent(new CustomEvent("closed")));
+                await settle(page);
+                await expect(helmanDetail(page)).toHaveCount(0);
+                expect(await returnTimerRuns(page)).toBe(true);
+            }
+            expect(await serviceCalls(page)).toEqual([]);
         });
     });
 
@@ -2228,8 +2346,12 @@ test.describe("Scalable House Plan - electricity view", () => {
         };
 
         const row = (page: Page, id: string) => panel(page).locator(`.rooms .row[data-device-id=${id}]`);
+        const inConsumers = (page: Page, id: string) => panel(page).locator(`.consumers .row[data-device-id=${id}]`);
         const inBoxes = (page: Page, id: string) => panel(page).locator(`.boxes .row[data-device-id=${id}]`);
         const boxRow = (page: Page, id: string) => panel(page).locator(`.boxes .row[data-box-id=${id}]`);
+        /** In an open room, the rows that lead to its boxes. */
+        const boxLinks = (page: Page) => panel(page).locator(".rooms .box-link");
+        const captions = (page: Page) => panel(page).locator(".rooms .caption");
         const way = (page: Page) => page.locator("electricity-highlight-shp");
         const lines = (page: Page) => way(page).locator(".line");
         const pulses = (page: Page) => way(page).locator(".pulses");
@@ -2389,6 +2511,22 @@ test.describe("Scalable House Plan - electricity view", () => {
             expect(Math.abs(await getY(boxRow(page, "sub")) - before)).toBeLessThanOrEqual(1);
             await expect(inBoxes(page, "sockets")).toBeInViewport({ ratio: 1 });
 
+            // Also when new watts come with the tap and move its box: up, and back down
+            const boxIds = () => panel(page).locator(".boxes .row.box").evaluateAll((rows) => rows.slice(0, 2).map((row) => (row as HTMLElement).dataset.boxId));
+            for (const [id, watts, order] of [["sockets", 500, ["sub", "main"]], ["first", 30, ["main", "sub"]]] as const) {
+                expect(await boxIds()).toEqual([...order].reverse());
+                const place = await getY(inBoxes(page, id));
+                await inBoxes(page, id).locator(".select").evaluate((button: HTMLElement, state) => {
+                    (window as any).__shp.push({ "sensor.shp_sockets": state });
+                    button.click();
+                }, power(watts));
+                await settle(page);
+                expect(await boxIds()).toEqual(order);
+                expect(Math.abs(await getY(inBoxes(page, id)) - place)).toBeLessThanOrEqual(1);
+                await expectSelected(page, inBoxes(page, id));
+                await idle(page);
+            }
+
             // A tap on the plan scrolls to the room from anywhere
             await panel(page).evaluate((el) => { el.scrollTop = el.scrollHeight; });
             await tapRoom(page, 1);
@@ -2436,6 +2574,12 @@ test.describe("Scalable House Plan - electricity view", () => {
             await expect(boxRow(page, "sub")).toContainText("Main box");
             await tap(page, boxRow(page, "main"));
             expect(await deviceIds(listed)).toEqual(["lights", "washer"]);
+            // By what they use now
+            for (const [watts, order] of [[500, ["washer", "lights"]], [0, ["lights", "washer"]]] as const) {
+                await push(page, { "sensor.shp_washer": power(watts) });
+                await idle(page);
+                expect(await deviceIds(listed)).toEqual(order);
+            }
             await tap(page, boxRow(page, "sub"));
             expect(await deviceIds(listed)).toEqual(["sockets"]);
             const sockets = inBoxes(page, "sockets");
@@ -2464,6 +2608,71 @@ test.describe("Scalable House Plan - electricity view", () => {
             await tap(page, row(page, "washer"));
             await expectSelected(page, row(page, "washer"));
             await expect(listed).toHaveCount(0);
+            expect(await serviceCalls(page)).toEqual([]);
+        });
+
+        test("a room links to the box in it after everything else, and the link opens the box in its list", async ({ page }) => {
+            const rooms = [PLACED_ROOMS[0], { ...ROOMS[1], entities: [{ entity: "light.shp_extra", plan: { left: 50, top: 50 } }] }, ROOMS[2]];
+            await setupElectricity(page, { tree: ROOM_TREE, rooms });
+            await push(page, { ...ROOM_STATES, "light.shp_extra": { state: "off" } });
+            await idle(page);
+            await select(page, "electricity");
+            await tap(page, listTitle(page, "boxes"));
+            await tapRoom(page, 0);
+            await expect(boxLinks(page)).toHaveCount(0);
+            await expect(captions(page)).toHaveCount(0);
+            await tapRoom(page, 1);
+            await expect(boxLinks(page).locator(".name")).toHaveText(["Sub box"]);
+            await expect(boxLinks(page).locator(".value, .share-line, .count")).toHaveCount(0);
+            await expect(panel(page).locator(".rooms .item:has(.box-link) .line")).toHaveCount(0);
+            await expect(captions(page)).toHaveText(["Na půdorysu, ale ne v Helmanu", "Rozvaděče"]);
+            await expect(boxLinks(page).locator("button")).toHaveAttribute("aria-label", "Otevřít rozvaděč: Sub box");
+            // The breaker for lights and the light that Helman doesn't know
+            await expect(roomRow(page, 1).locator(".count")).toHaveText("2");
+            const y = async (target: Locator) => (await target.boundingBox())!.y;
+            const [extra, title, link] = [await y(row(page, "light\\.shp_extra")), await y(captions(page).last()), await y(boxLinks(page))];
+            expect(title).toBeGreaterThan(extra);
+            expect(link).toBeGreaterThan(title);
+
+            // Its icon has the colour that it has in the list
+            const icon = boxLinks(page).locator("ha-icon").first();
+            await expect(icon).toHaveCSS("color", "rgb(255, 193, 7)");
+            const off = { state: "off" };
+            await push(page, { "switch.shp_sockets": off, "switch.shp_shared": off });
+            await idle(page);
+            await expect(icon).not.toHaveCSS("color", "rgb(255, 193, 7)");
+
+            const entries = await cardEntries(page);
+            await tap(page, boxLinks(page));
+            await expectOpen(page);
+            await expect(boxLinks(page)).toHaveCount(0);
+            await expect(listTitle(page, "boxes")).toHaveAttribute("aria-expanded", "true");
+            await expectSelected(page, boxRow(page, "sub"));
+            await expect(boxRow(page, "sub")).toBeInViewport({ ratio: 1 });
+            expect(await deviceIds(panel(page).locator(".boxes .row.device"))).toEqual(["sockets"]);
+            await expect(boxMarkers(page)).toHaveCount(2);
+            expect(await cardEntries(page)).toBe(entries);
+            expect(await serviceCalls(page)).toEqual([]);
+        });
+
+        test("on a narrow card the link opens the tab with the boxes, also one of two in a room without devices", async ({ page }) => {
+            const boxes = ROOM_TREE.boxes.map((box) => ({ ...box, areaId: AREA_C }));
+            const rooms = [...PLACED_ROOMS.slice(0, 2), { ...ROOMS[2], entities: [] }];
+            await setupElectricity(page, { tree: { ...ROOM_TREE, boxes, devices: ROOM_TREE.devices.slice(0, 2) }, rooms });
+            await push(page, ROOM_STATES);
+            await idle(page);
+            await select(page, "electricity");
+            await resize(page, 390);
+            await tap(page, moreRooms(page));
+            await tap(page, roomRow(page, 2));
+            await expect(captions(page)).toHaveText(["Rozvaděče"]);
+            await expect(boxLinks(page).locator(".name")).toHaveText(["Main box", "Sub box"]);
+            await expect(panel(page).locator(".rooms .empty")).toHaveCount(0);
+            await expect(roomRow(page, 2).locator(".count")).toHaveCount(0);
+            await tap(page, boxLinks(page).nth(1));
+            await expect(tab(page, "boxes")).toHaveAttribute("aria-selected", "true");
+            await expectSelected(page, boxRow(page, "sub"));
+            await expect(boxRow(page, "sub")).toBeInViewport({ ratio: 1 });
             expect(await serviceCalls(page)).toEqual([]);
         });
 
@@ -2928,7 +3137,10 @@ test.describe("Scalable House Plan - electricity view", () => {
                 expect(await colorOf(panel(page).locator(".item:has(> div > .row[data-device-id=first]) > .line.branch"), "border-top-color")).toBe(green);
                 expect(await colorOf(roomRow(page, 0).locator(".value"))).toBe(green);
                 expect(await colorOf(roomRow(page, 0).locator("ha-icon"))).toBe(orange);
-                expect(await colorOf(boxRow(page, "main").locator(".value"))).toBe(green);
+                for (const id of ["main", "sub"]) {
+                    expect(await colorOf(boxRow(page, id).locator(".value"))).toBe(green);
+                    expect(await colorOf(boxRow(page, id).locator(".icon ha-icon"))).toBe(orange);
+                }
                 expect(await countLooks(row(page, "lights"))).toEqual(["#1c1c1c", orange]);
 
                 // On the plan as in the row, with a grey for the marker's dark background
@@ -2945,7 +3157,11 @@ test.describe("Scalable House Plan - electricity view", () => {
                 expect(await looks("first")).toEqual([secondary, secondary, red]);
                 expect(await countLooks(row(page, "sockets"))).toEqual([card, secondary]);
                 await expect(row(page, "sockets").locator(".share-line")).toHaveCount(0);
-                expect(await countLooks(boxRow(page, "main"))).toEqual([card, secondary]);
+                // The washer and the breaker for lights are on in one box, nothing is in the other, whose meters keep their old readings
+                expect(await countLooks(boxRow(page, "main"))).toEqual(["#1c1c1c", orange]);
+                expect(await colorOf(boxRow(page, "sub").locator(".icon ha-icon"))).toBe(secondary);
+                expect(await countLooks(boxRow(page, "sub"))).toEqual([card, secondary]);
+                expect(await colorOf(boxRow(page, "sub").locator(".value"))).toBe(green);
             });
         }
 
@@ -3001,7 +3217,6 @@ test.describe("Scalable House Plan - electricity view", () => {
 
         test.describe("the lists and the size of the panel", () => {
             const card = (page: Page) => page.locator("scalable-house-plan").first();
-            const inConsumers = (page: Page, id: string) => panel(page).locator(`.consumers .row[data-device-id=${id}]`);
             const moreConsumers = (page: Page) => panel(page).locator(".consumers + .more");
             const unexplained = (page: Page) => panel(page).locator(".consumers .unexplained");
             const separator = (page: Page) => page.locator("electricity-divider-shp [role=separator]");
@@ -3136,7 +3351,7 @@ test.describe("Scalable House Plan - electricity view", () => {
                 expect(await serviceCalls(page)).toEqual([]);
             });
 
-            test("a consumer that a search finds moves under its box, and is there when the search is closed", async ({ page }) => {
+            test("a consumer that a search finds stays selected, and its tab is open when the search is closed", async ({ page }) => {
                 await openLong(page);
                 await resize(page, 390);
                 await tap(page, tab(page, "consumers"));
@@ -3147,11 +3362,23 @@ test.describe("Scalable House Plan - electricity view", () => {
                 await panel(page).locator(".search-field input").fill("lamp");
                 await settle(page);
                 await expect(tabs(page)).toHaveCount(0);
-                await expect(panel(page).locator(".found .label")).toHaveText(["Rozvaděče"]);
-                await expectSelected(page, inBoxes(page, "lamp"));
+                await expect(panel(page).locator(".found .label")).toHaveText(["Spotřebiče"]);
+                await expectSelected(page, inConsumers(page, "lamp"));
                 await tap(page, panel(page).locator(".search-close"));
-                await expect(tab(page, "boxes")).toHaveAttribute("aria-selected", "true");
-                await expectSelected(page, inBoxes(page, "lamp"));
+                await expect(tab(page, "consumers")).toHaveAttribute("aria-selected", "true");
+                await expectSelected(page, inConsumers(page, "lamp"));
+
+                // Also one from a box, whose tab was open
+                await tap(page, tab(page, "boxes"));
+                await tap(page, boxRow(page, "main"));
+                await tap(page, inBoxes(page, "sump"));
+                await tap(page, panel(page).locator(".search-open"));
+                await panel(page).locator(".search-field input").fill("sump");
+                await settle(page);
+                await expectSelected(page, inConsumers(page, "sump"));
+                await tap(page, panel(page).locator(".search-close"));
+                await expect(tab(page, "consumers")).toHaveAttribute("aria-selected", "true");
+                await expectSelected(page, inConsumers(page, "sump"));
             });
 
             test("tabs below 800 px and titles from 800 px, also after the entities view", async ({ page }) => {
@@ -3504,9 +3731,9 @@ test.describe("Scalable House Plan - electricity view", () => {
             const field = (page: Page) => panel(page).locator(".search-field input");
             const openButton = (page: Page) => panel(page).locator(".search-open");
             const found = (page: Page) => panel(page).locator(".found");
-            const foundRow = (page: Page, id: string) => found(page).locator(`.boxes .row[data-device-id=${id}]`);
+            const foundRow = (page: Page, id: string) => found(page).locator(`.consumers .row[data-device-id=${id}]`);
             const foundRoom = (page: Page, index: number) => found(page).locator(`.row.room[data-room-index='${index}']`);
-            const foundIds = (page: Page) => deviceIds(found(page).locator(".boxes .row.device"));
+            const foundIds = (page: Page) => deviceIds(found(page).locator(".consumers .row.device"));
             const isFocused = (target: Locator) => target.evaluate((el) => (el.getRootNode() as ShadowRoot).activeElement === el);
 
             async function search(page: Page, text: string): Promise<void> {
@@ -3578,26 +3805,33 @@ test.describe("Scalable House Plan - electricity view", () => {
                 await expect(panel(page).locator(".no-match")).toHaveText("Nic neodpovídá „ecdam“");
             });
 
-            test("it lists the rooms, then the boxes of the whole house, with the found parts marked", async ({ page }) => {
+            test("it lists the rooms, the consumers and the boxes of the whole house, with the found parts marked", async ({ page }) => {
                 await openRoom(page);
                 await search(page, "LÁMP");
-                await expect(found(page).locator(".label")).toHaveText(["Rozvaděče"]);
+                await expect(found(page).locator(".label")).toHaveText(["Spotřebiče"]);
                 expect(await foundIds(page)).toEqual(["lights", "lamp", "kids_lamp"]);
                 await expect(found(page).locator("mark")).toHaveText(["lamp", "lamp"]);
                 await expect(foundRow(page, "kids_lamp").locator(".name")).toHaveText("kids_lamp");
                 // Always the whole
                 await expect(foundRow(page, "lights")).toContainText("40 W");
-                // The box is not open, it only lists its matches
+                await expect(foundRow(page, "lights").locator(".note")).toHaveText(`${AREA_A}, ${AREA_B}`);
+                // The breaker is not open, it only lists its matches
                 await expect(frames(page)).toHaveCount(0);
 
                 await search(page, "kids");
-                await expect(found(page).locator(".label")).toHaveText(["Místnosti", "Rozvaděče"]);
+                await expect(found(page).locator(".label")).toHaveText(["Místnosti", "Spotřebiče"]);
                 await expect(found(page).locator(".row.room .name")).toHaveText("Kids' room");
                 await expect(found(page).locator(".row.room .value")).toHaveText("8 W");
                 await expect(found(page).locator(".row.room mark")).toHaveText("Kids");
                 await expect(found(page).locator(".row.room")).toHaveClass(/using on/);
                 await search(page, "sub");
+                await expect(found(page).locator(".label")).toHaveText(["Rozvaděče"]);
                 await expect(found(page).locator(".row.box mark")).toHaveText("Sub");
+                await search(page, "a");
+                await expect(found(page).locator(".label")).toHaveText(["Místnosti", "Spotřebiče", "Rozvaděče"]);
+                expect(await foundIds(page)).toEqual(["lights", "lamp", "kids_lamp", "sockets", "gate", "washer"]);
+                await expect(found(page).locator(".row.box .name")).toHaveText(["Main box"]);
+                await expect(found(page).locator(".boxes .row.device")).toHaveCount(0);
                 await search(page, "xyz");
                 await expect(found(page)).toHaveCount(0);
 
@@ -3629,14 +3863,9 @@ test.describe("Scalable House Plan - electricity view", () => {
                 // Not one level up, as without a search
                 await tap(page, foundRow(page, "kids_lamp"));
                 expect(await foundIds(page)).toEqual(matches);
-                await expect(frames(page)).toHaveCount(0);
+                await expect(frames(page)).toHaveCount(1);
                 await tap(page, foundRow(page, "kids_lamp"));
                 await expect(selected(page)).toHaveCount(0);
-
-                await tap(page, found(page).locator(".row.box"));
-                expect(await foundIds(page)).toEqual(["lights", "lamp", "kids_lamp", "washer"]);
-                await tap(page, found(page).locator(".row.box"));
-                expect(await foundIds(page)).toEqual(matches);
 
                 // The detail opens over the search
                 await tap(page, foundRow(page, "lamp").locator(".detail"));
@@ -3646,6 +3875,35 @@ test.describe("Scalable House Plan - electricity view", () => {
                 await settle(page);
                 await expect(field(page)).toHaveValue("lamp");
                 await expectSelected(page, foundRow(page, "lamp"));
+                expect(await serviceCalls(page)).toEqual([]);
+            });
+
+            test("a found box opens in the result by the same rules, and stays open in the normal list", async ({ page }) => {
+                await openPlan(page);
+                await search(page, "main");
+                const main = found(page).locator(".row.box");
+                const inBox = () => deviceIds(found(page).locator(".boxes .row.device"));
+                expect(await inBox()).toEqual([]);
+                await tap(page, main);
+                await expectSelected(page, main);
+                expect(await inBox()).toEqual(["lights", "washer"]);
+                await tap(page, inBoxes(page, "lights"));
+                expect(await inBox()).toEqual(["lights", "lamp", "kids_lamp", "washer"]);
+                await tap(page, inBoxes(page, "lamp"));
+                await expectSelected(page, inBoxes(page, "lamp"));
+                // One level up, as in the normal list
+                await tap(page, inBoxes(page, "lamp"));
+                await expectSelected(page, inBoxes(page, "lights"));
+                await tap(page, inBoxes(page, "lights"));
+                await expectSelected(page, main);
+                await tap(page, main);
+                await expect(selected(page)).toHaveCount(0);
+                expect(await inBox()).toEqual([]);
+
+                await tap(page, main);
+                await tap(page, inBoxes(page, "washer"));
+                await closeSearch(page);
+                await expectSelected(page, inBoxes(page, "washer"));
                 expect(await serviceCalls(page)).toEqual([]);
             });
 
@@ -3674,7 +3932,7 @@ test.describe("Scalable House Plan - electricity view", () => {
                 expect(await serviceCalls(page)).toEqual([]);
             });
 
-            test("a changed text keeps an open room by its name, and moves a device that matches from it under its box", async ({ page }) => {
+            test("a changed text keeps an open room by its name, and moves a device that matches from it to the consumers", async ({ page }) => {
                 await openPlan(page);
                 await search(page, "kids");
                 await tap(page, foundRoom(page, 1));
@@ -3703,10 +3961,19 @@ test.describe("Scalable House Plan - electricity view", () => {
                 await tap(page, row(page, "lamp"));
                 await search(page, "lamp");
                 await expectSelected(page, foundRow(page, "lamp"));
-                // From there the normal list has it in its box
+                // It stays there in the normal lists
                 await closeSearch(page);
                 await expectOpen(page);
-                await expectSelected(page, inBoxes(page, "lamp"));
+                await expectSelected(page, inConsumers(page, "lamp"));
+
+                // The same from a box
+                await tap(page, boxRow(page, "main"));
+                await tap(page, inBoxes(page, "washer"));
+                await search(page, "main");
+                await expectSelected(page, inBoxes(page, "washer"));
+                await search(page, "washer");
+                await expectSelected(page, foundRow(page, "washer"));
+                await expect(found(page).locator(".label")).toHaveText(["Spotřebiče"]);
             });
 
             test("a changed text keeps only a selected match, a new reading keeps an unfolded breaker", async ({ page }) => {
@@ -3727,10 +3994,11 @@ test.describe("Scalable House Plan - electricity view", () => {
                 await expect(field(page)).toHaveValue("lights");
             });
 
-            test("closing it opens the box at the selected device, and clears one in no box", async ({ page }) => {
+            test("closing it keeps the selected device open among the consumers, also one in no box", async ({ page }) => {
                 await page.setViewportSize({ width: 1280, height: 400 });
-                await setupElectricity(page, { tree: { ...ROOM_TREE, devices: [...ROOM_TREE.devices, device("sauna", [AREA_C])] }, rooms: PLACED_ROOMS });
-                await push(page, ROOM_STATES);
+                const fans = [0, 1, 2, 3].map((index) => device(`fan_${index}`, [AREA_C], main));
+                await setupElectricity(page, { tree: { ...ROOM_TREE, devices: [...ROOM_TREE.devices, ...fans, device("sauna", [AREA_C])] }, rooms: PLACED_ROOMS });
+                await push(page, { ...ROOM_STATES, ...Object.fromEntries([0, 1, 2, 3].map((index) => [`sensor.shp_fan_${index}`, power(5)])) });
                 await idle(page);
                 await select(page, "electricity");
                 for (const close of [() => closeSearch(page), () => search(page, "")]) {
@@ -3739,18 +4007,18 @@ test.describe("Scalable House Plan - electricity view", () => {
                     if (await selected(page).count() === 0) await tap(page, foundRow(page, "washer"));
                     await expect(foundRow(page, "washer")).toHaveClass(/selected/);
                     await close();
-                    await expectSelected(page, inBoxes(page, "washer"));
-                    await expect(inBoxes(page, "washer")).toBeInViewport({ ratio: 1 });
-                    expect(await deviceIds(panel(page).locator(".boxes .row.device"))).toEqual(["lights", "washer"]);
+                    await expectSelected(page, inConsumers(page, "washer"));
+                    await expect(inConsumers(page, "washer")).toBeInViewport({ ratio: 1 });
+                    // It is not one of the five largest
+                    expect(await deviceIds(panel(page).locator(".consumers .row.device"))).toEqual(["lights", "sockets", "fan_0", "fan_1", "fan_2", "washer"]);
                     await expect(way(page).locator(".marker").first()).toBeVisible();
                 }
                 await search(page, "sauna");
-                await expect(found(page).locator(".caption")).toHaveText("Žádný rozvaděč");
                 await tap(page, foundRow(page, "sauna"));
                 await expectSelected(page, foundRow(page, "sauna"));
                 await closeSearch(page);
-                await expect(selected(page)).toHaveCount(0);
-                await expect(way(page)).toHaveCount(0);
+                await expectSelected(page, inConsumers(page, "sauna"));
+                await expect(way(page)).toHaveCount(1);
             });
 
             test("a tap on the plan ends it and opens the room, a dashboard room's detail over the view doesn't", async ({ page }) => {
@@ -3777,16 +4045,31 @@ test.describe("Scalable House Plan - electricity view", () => {
                 expect(await foundIds(page)).toEqual(["lights", "lamp", "kids_lamp"]);
             });
 
-            test("a tap on the plan ends it without unfolding the boxes, where the selected device was", async ({ page }) => {
+            test("a tap on the plan ends it without unfolding the consumers, where the selected device was", async ({ page }) => {
                 await openPlan(page);
-                for (const list of ["boxes", "rooms"] as const) await tap(page, listTitle(page, list));
+                for (const list of ["consumers", "rooms"] as const) await tap(page, listTitle(page, list));
                 await search(page, "lamp");
                 await tap(page, foundRow(page, "lamp"));
                 await tapRoom(page, 0);
                 await expectOpen(page, livingRoom.name);
                 await expect(listTitle(page, "rooms")).toHaveAttribute("aria-expanded", "true");
-                await expect(listTitle(page, "boxes")).toHaveAttribute("aria-expanded", "false");
-                expect(await page.evaluate(() => JSON.parse(localStorage.getItem("scalable-house-plan-electricity-panel")!).folded)).toEqual(["boxes"]);
+                await expect(listTitle(page, "consumers")).toHaveAttribute("aria-expanded", "false");
+                expect(await page.evaluate(() => JSON.parse(localStorage.getItem("scalable-house-plan-electricity-panel")!).folded)).toEqual(["consumers"]);
+            });
+
+            test("a room's link to its box ends it and opens the box, without unfolding the rooms", async ({ page }) => {
+                await openPlan(page);
+                for (const list of ["boxes", "rooms"] as const) await tap(page, listTitle(page, list));
+                await search(page, "kids");
+                await tap(page, foundRoom(page, 1));
+                await tap(page, boxLinks(page));
+                await expect(field(page)).toHaveCount(0);
+                await expect(found(page)).toHaveCount(0);
+                await expectSelected(page, boxRow(page, "sub"));
+                await expect(boxRow(page, "sub")).toBeInViewport({ ratio: 1 });
+                expect(await deviceIds(panel(page).locator(".boxes .row.device"))).toEqual(["sockets"]);
+                await expect(listTitle(page, "rooms")).toHaveAttribute("aria-expanded", "false");
+                expect(await page.evaluate(() => JSON.parse(localStorage.getItem("scalable-house-plan-electricity-panel")!).folded)).toEqual(["rooms"]);
             });
 
             test("the entities of a dashboard room end it, and what is selected stays where the normal list has it", async ({ page }) => {
@@ -3800,7 +4083,7 @@ test.describe("Scalable House Plan - electricity view", () => {
                 await goBack(page);
                 await goBack(page);
                 await expect(field(page)).toHaveCount(0);
-                await expectSelected(page, inBoxes(page, "lamp"));
+                await expectSelected(page, inConsumers(page, "lamp"));
                 await expect(icon(page)).toHaveCount(1);
             });
 
@@ -4161,7 +4444,7 @@ test.describe("Scalable House Plan - electricity view", () => {
     });
 
     test("Back inside Helman's detail stays in it, and what is under it doesn't change", async ({ page }) => {
-        await setupElectricity(page);
+        await setupElectricity(page, { houseStatus: true });
         await markPlanEntry(page);
         const helmanDetail = page.locator("helman-entity-detail");
         const helmanEntry = () => page.evaluate(() => window.history.state?.helmanDetail as number | undefined);
@@ -4178,11 +4461,11 @@ test.describe("Scalable House Plan - electricity view", () => {
         const showDetail = () => page.evaluate((entityId) => (window as any).__shp.el.shadowRoot.querySelector(".layout")
             .dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId }, bubbles: true, composed: true })), LIGHT).then(() => settle(page));
 
-        for (const view of ["electricity", "plan"] as const) {
+        for (const [view, target] of [["electricity", ".rooms .device[data-device-id=tv] .detail"], ["electricity", "[data-node=house]"], ["plan"]] as const) {
             if (view === "electricity") {
                 await select(page, view);
                 await tapRoom(page, 0);
-                await tap(page, panel(page).locator(".rooms .device[data-device-id=tv] .detail"));
+                await tap(page, panel(page).locator(target));
             } else {
                 await openDetail(page);
                 await showDetail();
@@ -4289,6 +4572,7 @@ test.describe("Scalable House Plan - electricity view editor", () => {
         // Not saved
         await offsetX.fill("px");
         await section.locator("[data-option=show_power] ha-switch").click();
+        await section.locator("[data-option=show_sources] ha-switch").click();
         await section.locator("[data-option=return_after]").locator("input[type=number], [role=spinbutton]").first().fill("7");
         await section.locator(".limits input").nth(1).fill("400");
         await expect(section.locator("[data-option=panel_width] input")).toHaveValue("380");
@@ -4296,7 +4580,7 @@ test.describe("Scalable House Plan - electricity view editor", () => {
         await section.locator("[data-option=panel_height]").locator("input[type=number], [role=spinbutton]").first().fill("70");
 
         await expect.poll(() => editor.evaluate((el: any) => el._config.electricity_view)).toEqual({
-            position: "top_left", offset_x: 100, offset_y: "5%", show_power: false, return_after: 7, limits: [50, 400, 1000], panel_width: 450, panel_height: 70,
+            position: "top_left", offset_x: 100, offset_y: "5%", show_power: false, show_sources: false, return_after: 7, limits: [50, 400, 1000], panel_width: 450, panel_height: 70,
         });
     });
 });
