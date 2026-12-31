@@ -3,6 +3,9 @@ import type { HomeAssistant } from "../../types/ha";
 /** Helman's public element that opens a device's detail for an entity (Scarfsail/hass-helman). */
 export const HELMAN_ENTITY_DETAIL_TAG = "helman-entity-detail";
 
+/** What Helman's detail is open for: a device's entity, or the house or one of its sources. */
+export type HelmanDetailTarget = { entityId: string; node?: undefined } | { node: "house" | "solar" | "battery" | "grid"; entityId?: undefined };
+
 interface HelmanEntityDetailClass {
     entityIds(hass: HomeAssistant): Promise<ReadonlySet<string>>;
     entityIdsByArea(hass: HomeAssistant): Promise<ReadonlyMap<string, readonly string[]>>;  // Missing in older Helman versions
@@ -89,6 +92,11 @@ export function loadHelmanElectricity(hass: HomeAssistant): Promise<ElectricityT
         .then((ctor) => (ctor as unknown as HelmanEntityDetailClass).electricityTree(hass))
         .then((tree) => tree.devices.length > 0 ? tree : undefined)
         .catch(() => undefined);
+}
+
+/** Whether Helman has the house icon and the source pills, `helman-house-status`; an older version doesn't. Known once its electricity tree is loaded. */
+export function hasHelmanHouseStatus(): boolean {
+    return customElements.get("helman-house-status") !== undefined;
 }
 
 /** Entities of the Helman devices that serve the area, one per device. */

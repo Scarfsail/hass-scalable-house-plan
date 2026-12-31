@@ -417,11 +417,55 @@ test("phone entities view", async ({ page }) => {
     await shoot("entities-phone", card(page));
 });
 
+/** A fixed picture of Helman's house icon and source pills, in its look: the car charges mostly from the grid. */
+function defineHouseStatus() {
+    const pill = (icon: string, color: string, power: string, percent: number) => `
+        <span class="pill" style="--node: ${color}; background: color-mix(in srgb, ${color} ${percent ? 20 : 8}%, transparent)">
+            <i style="width: ${percent}%"></i><b class=${percent ? "" : "idle"}><ha-icon icon=${icon}></ha-icon>${power}${percent ? ` <small>${percent} %</small>` : ""}</b>
+        </span>`;
+    const pillsHtml = [
+        pill("mdi:white-balance-sunny", "#facc15", "0 W", 0),
+        pill("mdi:battery", "#22c55e", "3.1 kW", 31),
+        pill("mdi:transmission-tower", "#38bdf8", "7.0 kW", 69),
+    ].join("");
+    const windowHtml = (x: number) => `
+        <rect x="${x}" y="42" width="15" height="13" rx="2" fill="#38bdf8" stroke="#4b5563"/>
+        <path d="M${x + 7} 42v13M${x} 48h15" stroke="#0369a1"/>`;
+    const houseHtml = `
+        <div class="halo"></div>
+        <svg viewBox="-15 -14 110 110" width="40" height="40" stroke-width="2">
+            <rect x="52" y="15" width="7" height="16" rx="1.5" fill="#4b5563" stroke="#6b7280"/>
+            <polygon points="40,6 73,36 7,36" fill="#d1d5db" stroke="#38bdf8" stroke-linejoin="round"/>
+            <rect x="13" y="35" width="54" height="41" rx="2" fill="#9ca3af" stroke="#38bdf8"/>
+            ${windowHtml(19)}${windowHtml(46)}
+            <rect x="32" y="54" width="16" height="22" rx="2" fill="#2d3748" stroke="#38bdf8"/>
+        </svg>`;
+    customElements.define("helman-house-status", class extends HTMLElement {
+        connectedCallback() {
+            const isIcon = this.getAttribute("variant") === "house";
+            this.attachShadow({ mode: "open" }).innerHTML = `<style>
+                :host { display: block; }
+                .house { position: relative; isolation: isolate; width: 40px; height: 40px; }
+                .halo { position: absolute; z-index: -1; inset: -20px; border-radius: 50%; opacity: 0.8;
+                    background: radial-gradient(closest-side, color-mix(in srgb, #38bdf8 65%, transparent), transparent); }
+                .pills { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+                .pill { position: relative; height: 30px; border-radius: 6px; font-size: 13px; }
+                .pill i { position: absolute; inset: 0 auto 0 0; border-radius: 6px; background: color-mix(in srgb, var(--node) 55%, transparent); }
+                .pill b { position: relative; display: flex; align-items: center; justify-content: center; gap: 6px; height: 100%; font-weight: 500; }
+                .pill small { font-size: inherit; opacity: 0.7; }
+                .idle { opacity: 0.4; }
+                ha-icon { --mdc-icon-size: 15px; display: flex; }
+            </style><div class=${isIcon ? "house" : "pills"}>${isIcon ? houseHtml : pillsHtml}</div>`;
+        }
+    });
+}
+
 /** The plan in the electricity view, with the made-up tree. */
 async function openElectricityView(page: Page, viewport = DESKTOP): Promise<void> {
     // Helman's real bundle registers the same tag
     await page.route("**/helman_frontend/**", (route) => route.abort());
     await openPlan(page, viewport, ELECTRICITY_DEMO);
+    await page.evaluate(defineHouseStatus);
     await page.evaluate((tree) => {
         customElements.define("helman-entity-detail", class extends HTMLElement {
             static entityIds = async () => new Set();
@@ -485,7 +529,7 @@ test("a consumer opened in the electricity panel", async ({ page }) => {
 test("a search in the electricity panel", async ({ page }) => {
     await openElectricityView(page);
     await card(page).locator("electricity-panel-shp .search-open").click();
-    await card(page).locator("electricity-panel-shp input").fill("kitchen");
+    await card(page).locator("electricity-panel-shp input").fill("room");
     await settle(page);
     await shoot("electricity-search", card(page));
 });

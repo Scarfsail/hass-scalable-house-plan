@@ -1111,6 +1111,8 @@ export class ScalableHousePlanEditor extends LitElement implements LovelaceCardE
                 ${offset('offset_y')}
                 ${this._renderElectricityOption('show_power', this.localize('editor.electricity_show_power'), options.show_power, { boolean: {} },
                     this.localize('editor.electricity_show_power_helper'))}
+                ${this._renderElectricityOption('show_sources', this.localize('editor.electricity_show_sources'), options.show_sources, { boolean: {} },
+                    this.localize('editor.electricity_show_sources_helper'))}
                 ${this._renderElectricityOption('return_after', this.localize('editor.electricity_return_after'), options.return_after,
                     { number: { min: 0, max: 15, mode: 'slider', unit_of_measurement: 'min' } },
                     this.localize('editor.electricity_return_after_helper'))}
