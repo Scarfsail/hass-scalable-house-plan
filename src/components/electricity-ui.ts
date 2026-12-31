@@ -100,8 +100,7 @@ export const electricityStyles = [toneStyles, css`
     }
 
     /* White can't be read on these */
-    .on .count,
-    .box.on-way .count {
+    .on .count {
         color: #1c1c1c;
     }
 

@@ -476,9 +476,8 @@ test("a breaker opened in its distribution box", async ({ page }) => {
 
 test("a search in the electricity panel", async ({ page }) => {
     await openElectricityView(page);
-    await cardCall(page, "_openRoomDetail", roomIndex("Living room"));
     await card(page).locator("electricity-panel-shp .search-open").click();
-    await card(page).locator("electricity-panel-shp input").fill("light");
+    await card(page).locator("electricity-panel-shp input").fill("kitchen");
     await settle(page);
     await shoot("electricity-search", card(page));
 });

@@ -191,6 +191,7 @@ export class ScalableHousePlanOverview extends LitElement {
                 .scale=${{ scaleX: this._lastScaleX, scaleY: this._lastScaleY }}
                 .narrow=${this._isNarrow}
                 .highlight=${this.electricityHighlight}
+                .openRoomIndex=${this.electricityRoomIndex}
                 .onRoomClick=${this.onRoomClick}
             ></electricity-layer-shp>
         `;
