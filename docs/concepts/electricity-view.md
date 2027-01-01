@@ -4,6 +4,8 @@ The normal plan shows what is on. The electricity view shows the same plan with 
 
 It needs [Helman](https://github.com/Scarfsail/hass-helman) 5.134 or newer with a house power sensor, because the card takes the devices, their power sensors and their breakers from Helman. Without it there is no switch and nothing changes. Helman's devices are read when the page loads, so reload it after changing them.
 
+[Unmeasured power](#what-counts-in-a-room) needs the Helman release with [Scarfsail/hass-helman#940](https://github.com/Scarfsail/hass-helman/issues/940). With an older one there is no "Other things" under a breaker and no "Not explained by any device" among the consumers, and the watts of "Other things" are missing from the rooms and boxes.
+
 ![Willow Lane in the electricity view](../assets/images/electricity-view.png){ .shot }
 
 *A car is charging in the garage, the kitchen uses more than 300 W, the terrace has its sockets switched off, and the kids' room has no power at all. The Utility room is a dashboard room, so it stays as it is. The panel shows that most of the power comes from the grid, and lists the rooms by their watts, the five largest consumers and the boxes.*
@@ -45,9 +47,11 @@ A breaker that Home Assistant can't reach is not taken as off.
 
 ### What counts in a room
 
-A room needs an [area](rooms-and-areas.md#linking-a-room-to-an-area). Its power is what the devices Helman counts in that area use, the same as in Helman's own list grouped by areas. A device with others under it, such as a breaker or a smart plug, adds only what it reads beyond them, so no watt counts twice.
+A room needs an [area](rooms-and-areas.md#linking-a-room-to-an-area). Its power is what the devices Helman counts in that area use. A device with others under it, such as a breaker or a smart plug, adds only its **unmeasured power**: what it uses beyond them, as Helman has it. A breaker with **All devices on this circuit are in Helman** turned on in Helman has none.
 
-**Shared between rooms**, below the rooms in the panel, is what devices that serve two or more areas use without counting in one of them, for example the unmeasured rest of a breaker for the lights of several rooms. It [opens like a room](#shared-between-rooms).
+What is under a breaker need not add up to its own reading. It can differ by a watt, because Helman rounds to whole watts, for a moment, because Helman smooths the unmeasured power, and by more while a sensor is unavailable, because that counts as 0.
+
+**Shared between rooms**, below the rooms in the panel, is what devices that serve two or more areas use without counting in one of them, for example the unmeasured power of a breaker for the lights of several rooms. It [opens like a room](#shared-between-rooms).
 
 The rooms and the shared power need not add up to the house. Devices without an area, or in an area that is not on the plan, are in neither, and the house's meter also reads what Helman has no device for.
 
@@ -122,7 +126,7 @@ An open room has the devices that serve its area and those whose element is plac
 
 - **Breakers**: "4 rooms" is how many rooms one serves, and **Own breaker** is one appliance alone on its breaker.
 - **Under a breaker** are only its devices in this room. The others are in their rooms, and all of them under the breaker in its [box](#distribution-boxes).
-- **Other things** is what a breaker or a plug reads beyond its devices. It is listed only when it counts in this room.
+- **Other things** is the [unmeasured power](#what-counts-in-a-room) of a breaker or a plug, from 1 W. It is listed only when it counts in this room.
 - **On the plan, but not in Helman**: lights, switches, fans, climate and media players placed in the room that Helman has no device for.
 - **Distribution boxes**, at the end: the boxes that are in the room, as links under a title of their own. A tap closes the room and opens the box in [its own list](#distribution-boxes). A link has no watts, because they aren't part of the room's, and the number on the room's icon doesn't count it.
 
@@ -130,7 +134,7 @@ A room doesn't say which box feeds a breaker. Select the breaker, and the plan d
 
 Breakers and devices with others under them show **this room's part**, with the whole under it: a breaker for the lights of four rooms has "≈ 12 W" and "of 61 W". The line under the watts has both too, the part in colour and the whole in grey, or only the grey one when nothing is used here. "of …" is left out when the part is not below the whole or both read the same. Any other device shows its own reading, also when it counts in another room. A room without an area has no parts, only the whole.
 
-**The small number on an icon** says how many rows are directly under a row, so that you see it before you tap. "Other things" is one of them, so the number can change by one when that reaches 1 W or drops below it. In a room only the rows listed there count: the breaker for lights with four lamps has 5 in its box, and 2 in the living room with two of them. The numbers of the rooms are counted once: after a change in Helman or in Home Assistant's areas they may need a page reload.
+**The small number on an icon** says how many rows are directly under a row, so that you see it before you tap. "Other things" is one of them, so the number can change by one when Helman's unmeasured power reaches 1 W or drops below it. In a room only the rows listed there count: the breaker for lights with four lamps has 5 in its box, and 2 in the living room with two of them. The numbers of the rooms are counted once: after a change in Helman or in Home Assistant's areas they may need a page reload.
 
 The colours mean the same for breakers and for every other device, and each says one thing:
 
@@ -169,7 +173,7 @@ The consumers are the devices at the top of Helman's tree, mostly breakers, what
 
 - **Beside the plan** the list has the first five. Under the plan it has all that use at least 1 W.
 - **Show 5 more consumers** lists the rest, and says how many of them are switched off.
-- **Not explained by any device** is what the house's meter reads beyond all of Helman's devices, from 1 W. It comes after the devices that use power, beside the plan only with all consumers listed. It is no device, so it can't be selected. It is missing while the house's power is not known.
+- **Not explained by any device** is Helman's unmeasured power of the house, from 1 W. It comes after the devices that use power, beside the plan only with all consumers listed. It is no device, so it can't be selected. It is missing while Helman's value is not known.
 
 A consumer [opens](#opening-a-row) with everything under it, always whole as in a box. While it is open it stays listed, also when others use more or when it uses nothing any more.
 
@@ -189,7 +193,7 @@ Tap a box to list its breakers and other devices with their rooms, the one that 
 
 **Tap a breaker or a plug** in the box to list everything under it, in all rooms. One breaker in the box is open at a time, and the panel scrolls to show the opened rows.
 
-**Other things** has the room it counts in under the name, or nothing when Helman can't tell the room.
+**Other things**, the [unmeasured power](#what-counts-in-a-room) of the breaker or plug, has the room it counts in under the name, or nothing when Helman can't tell the room.
 
 A box counts what **its own breakers and devices** use, not the boxes it feeds, so no watt is in two boxes: the 7.4 kW of the box in the garage are not in the 1.0 kW of the one that feeds it. The line under the watts is the box's share of the house's power. "—" means that nothing in the box has a reading. Everything in a box is shown whole, never only a room's part.
 

@@ -867,7 +867,8 @@ test.describe("Scalable House Plan - electricity view", () => {
         ...overrides,
     });
     const TREE = {
-        housePower: { entityId: "sensor.shp_house", sign: -1 }, houseModeEntityId: null as string | null, houseModes: [] as object[], boxes: [] as object[],
+        housePower: { entityId: "sensor.shp_house", sign: -1 }, houseUnmeasuredPowerEntityId: "sensor.shp_house_rest",
+        houseModeEntityId: null as string | null, houseModes: [] as object[], boxes: [] as object[],
         devices: [
             device("tv", [AREA_A], { icon: "mdi:television", isEstimated: true }),
             device("oven", [AREA_C]),
@@ -878,6 +879,7 @@ test.describe("Scalable House Plan - electricity view", () => {
     const power = (watts: number) => ({ state: String(watts), attributes: { unit_of_measurement: "W" } });
     const STATES: StatePatch = {
         "sensor.shp_house": power(-1649),
+        "sensor.shp_house_rest": power(792),
         "sensor.shp_tv": power(139),
         "sensor.shp_oven": power(700),
         "sensor.shp_pump": power(18),
@@ -2318,11 +2320,11 @@ test.describe("Scalable House Plan - electricity view", () => {
                 { id: "sub", displayName: "Sub box", areaId: AREA_B, fedBy: "main", backedUp: true },
             ],
             devices: [
-                breaker("lights", [AREA_A, AREA_B], { ...main, roomCircuit: ["lights"], children: [
+                breaker("lights", [AREA_A, AREA_B], { ...main, unmeasuredPowerEntityId: "sensor.shp_lights_rest", roomCircuit: ["lights"], children: [
                     device("lamp", [AREA_A], { ...main, switchEntityId: "light.shp_lamp", entityIds: ["light.shp_lamp", "sensor.shp_lamp"] }),
                     device("kids_lamp", [AREA_B], main),
                 ] }),
-                breaker("sockets", [AREA_A], { ...sub, roomCircuit: ["sockets"], children: [
+                breaker("sockets", [AREA_A], { ...sub, unmeasuredPowerEntityId: "sensor.shp_sockets_rest", roomCircuit: ["sockets"], children: [
                     shared("first"), shared("second"),
                     device("gate", [AREA_A], { ...sub, coverEntityId: "cover.shp_gate", entityIds: ["cover.shp_gate", "sensor.shp_gate"] }),
                 ] }),
@@ -2338,8 +2340,8 @@ test.describe("Scalable House Plan - electricity view", () => {
             ...ROOMS.slice(1),
         ];
         const ROOM_STATES: StatePatch = {
-            "switch.shp_lights": { state: "on" }, "sensor.shp_lights": power(40), "light.shp_lamp": { state: "on" }, "sensor.shp_lamp": power(27),
-            "sensor.shp_kids_lamp": power(8), "switch.shp_sockets": { state: "on" }, "sensor.shp_sockets": power(30),
+            "switch.shp_lights": { state: "on" }, "sensor.shp_lights": power(40), "sensor.shp_lights_rest": power(5), "light.shp_lamp": { state: "on" }, "sensor.shp_lamp": power(27),
+            "sensor.shp_kids_lamp": power(8), "switch.shp_sockets": { state: "on" }, "sensor.shp_sockets": power(30), "sensor.shp_sockets_rest": power(0),
             "switch.shp_shared": { state: "on" }, "sensor.shp_first": power(20), "sensor.shp_second": power(10),
             "cover.shp_gate": { state: "closed" }, "sensor.shp_gate": power(0), "binary_sensor.shp_gate": { state: "off", attributes: { device_class: "door" } },
             "switch.shp_washer": { state: "on" }, "sensor.shp_washer": power(0),
@@ -2513,13 +2515,13 @@ test.describe("Scalable House Plan - electricity view", () => {
 
             // Also when new watts come with the tap and move its box: up, and back down
             const boxIds = () => panel(page).locator(".boxes .row.box").evaluateAll((rows) => rows.slice(0, 2).map((row) => (row as HTMLElement).dataset.boxId));
-            for (const [id, watts, order] of [["sockets", 500, ["sub", "main"]], ["first", 30, ["main", "sub"]]] as const) {
+            for (const [id, watts, rest, order] of [["sockets", 500, 470, ["sub", "main"]], ["first", 30, 0, ["main", "sub"]]] as const) {
                 expect(await boxIds()).toEqual([...order].reverse());
                 const place = await getY(inBoxes(page, id));
-                await inBoxes(page, id).locator(".select").evaluate((button: HTMLElement, state) => {
-                    (window as any).__shp.push({ "sensor.shp_sockets": state });
+                await inBoxes(page, id).locator(".select").evaluate((button: HTMLElement, states) => {
+                    (window as any).__shp.push(states);
                     button.click();
-                }, power(watts));
+                }, { "sensor.shp_sockets": power(watts), "sensor.shp_sockets_rest": power(rest) });
                 await settle(page);
                 expect(await boxIds()).toEqual(order);
                 expect(Math.abs(await getY(inBoxes(page, id)) - place)).toBeLessThanOrEqual(1);
@@ -2535,7 +2537,7 @@ test.describe("Scalable House Plan - electricity view", () => {
 
         test("beside a way the other rooms are faint, and those on it have no label", async ({ page }) => {
             await openPlan(page);
-            await push(page, { "sensor.shp_sockets": power(700), "sensor.shp_kids_lamp": power(80) });
+            await push(page, { "sensor.shp_sockets": power(700), "sensor.shp_sockets_rest": power(670), "sensor.shp_kids_lamp": power(80) });
             await idle(page);
             const opacities = () => layer(page).locator(".room").evaluateAll((rooms) => rooms.map((room) => getComputedStyle(room).fillOpacity));
             await expect(labels(page)).toHaveCount(2);
@@ -2568,7 +2570,7 @@ test.describe("Scalable House Plan - electricity view", () => {
 
         test("a box lists its devices while it or one of them is selected, marked only in that list", async ({ page }) => {
             await openPlan(page);
-            await push(page, { "sensor.shp_sockets": power(34) });
+            await push(page, { "sensor.shp_sockets": power(34), "sensor.shp_sockets_rest": power(4) });
             await idle(page);
             const listed = panel(page).locator(".boxes .row.device");
             await expect(boxRow(page, "sub")).toContainText("Main box");
@@ -3237,7 +3239,7 @@ test.describe("Scalable House Plan - electricity view", () => {
                 device("sump", [AREA_C], { ...main, switchEntityId: "switch.shp_sump" }),
             ] };
             const LONG_STATES: StatePatch = {
-                ...ROOM_STATES, "sensor.shp_heater": power(900), ...Object.fromEntries([0, 1, 2, 3].map((index) => [`sensor.shp_fan_${index}`, power(9 - index)])),
+                ...ROOM_STATES, "sensor.shp_house_rest": power(649), "sensor.shp_heater": power(900), ...Object.fromEntries([0, 1, 2, 3].map((index) => [`sensor.shp_fan_${index}`, power(9 - index)])),
                 "sensor.shp_sump": power(0), "switch.shp_sump": { state: "off" },
             };
 
@@ -3290,7 +3292,6 @@ test.describe("Scalable House Plan - electricity view", () => {
                 await tap(page, moreConsumers(page));
                 expect(await ids()).toEqual(all);
                 await expect(moreConsumers(page)).toHaveText("Zobrazit méně spotřebičů");
-                // 900 W, both breakers and the fans of the 1649 W
                 await expect(unexplained(page)).toContainText("Nevysvětleno žádným zařízením");
                 await expect(unexplained(page).locator(".value")).toHaveText("649 W");
                 await expect(unexplained(page).locator(".share-line")).toHaveCount(1);
@@ -3309,6 +3310,11 @@ test.describe("Scalable House Plan - electricity view", () => {
                 await push(page, { "sensor.shp_house": { state: "unavailable" }, "sensor.shp_fan_3": power(50) });
                 await idle(page);
                 expect(await ids()).toEqual(["heater", "fan_3", "lights", "sockets", "fan_0", "fan_1", "fan_2"]);
+                // It doesn't depend on the house's reading, only its share does
+                await expect(unexplained(page).locator(".value")).toHaveText("649 W");
+                await expect(unexplained(page).locator(".share-line")).toHaveCount(0);
+                await push(page, { "sensor.shp_house_rest": { state: "unavailable" } });
+                await idle(page);
                 await expect(unexplained(page)).toHaveCount(0);
                 expect(await serviceCalls(page)).toEqual([]);
             });
