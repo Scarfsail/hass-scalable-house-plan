@@ -19,6 +19,8 @@ export type RoomCircuit = "lights" | "sockets";
 export interface ElectricityTree {
     /** The house's raw reading × sign is its consumption; `null` without a house power sensor. */
     housePower: { entityId: string; sign: 1 | -1 } | null;
+    /** The sensor of what the house uses beyond all devices; `null` when Helman has none. Missing in older Helman versions. */
+    houseUnmeasuredPowerEntityId?: string | null;
     houseModeEntityId: string | null;
     /** `option` is the mode's state of the house mode entity, `color` any CSS colour. Older Helman versions have no icons and colours. */
     houseModes: { id: string; option: string; name: string; icon?: string; color?: string }[];
@@ -47,6 +49,8 @@ export interface ElectricityDevice {
     /** The one that opens this device's detail; other entities may be shared with another device. */
     detailEntityId: string;
     powerEntityId: string | null;
+    /** The sensor of what it uses beyond the devices under it; `null` when Helman has none. Missing in older Helman versions. */
+    unmeasuredPowerEntityId?: string | null;
     /** The power is Helman's estimate, not a reading. */
     isEstimated: boolean;
     switchEntityId: string | null;

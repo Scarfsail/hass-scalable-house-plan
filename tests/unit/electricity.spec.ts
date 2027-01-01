@@ -35,6 +35,7 @@ import { getIconCenter } from "../../src/utils/element-position";
 import { calculatePolygonCenter, calculatePolygonLabelPoint } from "../../src/utils/room-color-helpers";
 
 type Overrides = Partial<ElectricityDevice>;
+type Values = Record<string, string | number | [number | string, string | undefined]>;
 
 /** A device named after its id, in area A unless said otherwise. */
 function device(id: string, overrides: Overrides = {}): ElectricityDevice {
@@ -53,7 +54,7 @@ function breaker(id: string, overrides: Overrides = {}): ElectricityDevice {
 }
 
 /** States by entity id: a number is a power reading in W, a pair a reading with its unit. */
-function statesOf(values: Record<string, string | number | [number | string, string | undefined]>): HomeAssistant["states"] {
+function statesOf(values: Values): HomeAssistant["states"] {
     return Object.fromEntries(Object.entries(values).map(([id, value]) => {
         const [state, unit] = Array.isArray(value) ? value : [value, typeof value === "number" ? "W" : undefined];
         return [id, { entity_id: id, state: String(state), attributes: { unit_of_measurement: unit } }];
@@ -64,9 +65,32 @@ const room = (area?: string): Room => ({ name: area ?? "none", area, boundary: [
 const treeOf = (...devices: ElectricityDevice[]): ElectricityTree =>
     ({ housePower: { entityId: "sensor.house", sign: 1 }, houseModeEntityId: null, houseModes: [], boxes: [], devices });
 
-function compute(devices: ElectricityDevice[], values: Parameters<typeof statesOf>[0], rooms = [room("a"), room("b")]) {
-    const tree = treeOf(...devices);
-    const states = statesOf(values);
+/**
+ * Stands in for Helman: the house and each device with a power sensor and others under it get an unmeasured sensor,
+ * `<power sensor>_rest`. It reads what everything under it leaves, a made-up value, unless the test sets it.
+ */
+function publishRests(tree: ElectricityTree, values: Values): { tree: ElectricityTree; states: HomeAssistant["states"] } {
+    const rests: Values = {};
+    const read = (entityId: string | null) => {
+        const value = values[entityId ?? ""];
+        return typeof value === "number" ? value : 0;
+    };
+    const sumOf = (devices: ElectricityDevice[]): number => devices.reduce((sum, { powerEntityId, children }) =>
+        sum + (children.length > 0 ? Math.max(read(powerEntityId), sumOf(children)) : read(powerEntityId)), 0);
+    const addRest = (powerEntityId: string, under: ElectricityDevice[]) => {
+        rests[`${powerEntityId}_rest`] = Math.max(0, read(powerEntityId) - sumOf(under));
+        return `${powerEntityId}_rest`;
+    };
+    const withRest = (item: ElectricityDevice): ElectricityDevice => ({
+        unmeasuredPowerEntityId: item.powerEntityId !== null && item.children.length > 0 ? addRest(item.powerEntityId, item.children) : null,
+        ...item, children: item.children.map(withRest),
+    });
+    const withRests = { houseUnmeasuredPowerEntityId: addRest(tree.housePower!.entityId, tree.devices), ...tree, devices: tree.devices.map(withRest) };
+    return { tree: withRests, states: statesOf({ ...rests, ...values }) };
+}
+
+function compute(devices: ElectricityDevice[], values: Values, rooms = [room("a"), room("b")]) {
+    const { tree, states } = publishRests(treeOf(...devices), values);
     const model = computeElectricity(tree, states, rooms);
     // A normal room sums only its own area, and has to agree with the whole model
     rooms.forEach(({ area }, index) => {
@@ -84,7 +108,7 @@ test.describe("device states", () => {
     const plug: Overrides = { switchEntityId: "switch.x" };
     const cover: Overrides = { coverEntityId: "cover.x" };
     // The last one is whether it is on
-    const rows: [string, ElectricityDevice, Parameters<typeof statesOf>[0], DeviceState, boolean][] = [
+    const rows: [string, ElectricityDevice, Values, DeviceState, boolean][] = [
         ["an unavailable control", device("x", plug), { "switch.x": "unavailable", "sensor.x": 20 }, "unreachable", false],
         ["an unknown control", device("x", plug), { "switch.x": "unknown", "sensor.x": 20 }, "unreachable", false],
         ["a control missing in Home Assistant", device("x", plug), { "sensor.x": 20 }, "unreachable", false],
@@ -184,37 +208,36 @@ test.describe("totals", () => {
         expect(model.state("d0")).toBe("idle");
     });
 
-    test("count a breaker's reading beyond its devices, whatever its state", () => {
+    test("count what Helman leaves unmeasured under a breaker, whatever its state", () => {
         const devices = [breaker("breaker", {
             areaIds: ["a", "b"], countedAreaId: "a", children: [device("tv"), device("other", { areaIds: ["b"] })],
         })];
         const values = { "sensor.breaker": 100, "sensor.tv": 30, "sensor.other": 20 };
         for (const state of ["on", "off", "unavailable"]) {
             const model = compute(devices, { ...values, "switch.breaker": state });
-            // The breaker counts in area A: 50 W of its own, and the TV
+            // The breaker counts in area A: the 50 W of its rest, and the TV
             expect([model.power(0), model.power(1)]).toEqual([80, 20]);
         }
     });
 
-    test("only the remainder is kept from going below 0", () => {
-        const devices = [breaker("breaker", { children: [device("tv")] }), device("export")];
-        const model = compute(devices, { "switch.breaker": "on", "sensor.breaker": 20, "sensor.tv": 30, "sensor.export": -5 });
-        expect(model.power()).toBe(25);
+    test("a reading below 0 is taken off", () => {
+        expect(compute([device("tv"), device("export")], { "sensor.tv": 30, "sensor.export": -5 }).power()).toBe(25);
     });
 
-    test("a parent without a power sensor adds nothing and accounts for the devices under it", () => {
+    test("a parent without a power sensor adds nothing, and Helman doesn't take the devices under it off the breaker", () => {
         const model = compute([breaker("breaker", {
             children: [device("strip", { powerEntityId: null, children: [device("tv"), device("console")] })],
-        })], { "switch.breaker": "on", "sensor.breaker": 100, "sensor.tv": 30, "sensor.console": 20 });
-        expect(model.devices.map(({ ownPower }) => ownPower)).toEqual([50, null, 30, 20]);
-        expect(model.power()).toBe(100);
+        })], { "switch.breaker": "on", "sensor.breaker": 100, "sensor.breaker_rest": 100, "sensor.tv": 30, "sensor.console": 20 });
+        expect(model.devices.map(({ ownPower }) => ownPower)).toEqual([100, null, 30, 20]);
+        expect(model.power()).toBe(150);
     });
 
-    test("a parent that reads less than its devices still accounts for all of them", () => {
+    test("a parent that reads less than its devices adds nothing, and Helman takes only its reading off the breaker", () => {
         const model = compute([breaker("breaker", {
             children: [device("plug", { children: [device("tv")] })],
-        })], { "switch.breaker": "on", "sensor.breaker": 100, "sensor.plug": 10, "sensor.tv": 40 });
-        expect(model.devices.map(({ ownPower }) => ownPower)).toEqual([60, 0, 40]);
+        })], { "switch.breaker": "on", "sensor.breaker": 100, "sensor.breaker_rest": 90, "sensor.plug": 10, "sensor.plug_rest": 0, "sensor.tv": 40 });
+        expect(model.devices.map(({ ownPower }) => ownPower)).toEqual([90, 0, 40]);
+        expect(model.power()).toBe(130);
     });
 
     test("convert W, kW and MW, and count what can't be read as 0", () => {
@@ -326,17 +349,17 @@ test.describe("a room's tree", () => {
     /** The electricity of a plan with the rooms A to E, and the tree of one of them. */
     function open(
         devices: ElectricityDevice[],
-        values: Parameters<typeof statesOf>[0] = {},
-        { boxes = [], areaId = "a", entities = [], modes = {} }:
-            { boxes?: ElectricityBox[]; areaId?: string; entities?: Room["entities"]; modes?: Partial<ElectricityTree> } = {},
+        values: Values = {},
+        { boxes = [], areaId = "a", entities = [], helman = {} }:
+            { boxes?: ElectricityBox[]; areaId?: string; entities?: Room["entities"]; helman?: Partial<ElectricityTree> } = {},
     ) {
         const rooms = ["a", "b", "c", "d", "e"].map((id, index): Room => ({
             ...room(id), entities: id === areaId ? entities : [],
             boundary: [[index * 1000, 100], [index * 1000 + 400, 100], [index * 1000 + 400, 400], [index * 1000, 400]],
         }));
-        const states = statesOf(values);
+        const { tree: helmanTree, states } = publishRests({ ...treeOf(...devices), boxes, ...helman }, values);
         const hass = { states } as HomeAssistant;
-        const model = computeElectricity({ ...treeOf(...devices), boxes, ...modes }, states, rooms);
+        const model = computeElectricity(helmanTree, states, rooms);
         const openIndex = rooms.findIndex(({ area }) => area === areaId);
         const tree = computeRoomTree(model, hass, rooms[openIndex]);
 
@@ -390,7 +413,7 @@ test.describe("a room's tree", () => {
         const feeds = (roomCount: number) => [{ type: "feeds", roomCount }];
         const circuit: Overrides = { roomCircuit: ["sockets"] };
         // The last one is the whole that the row's power is a part of
-        const rows: [string, ElectricityDevice, Parameters<typeof statesOf>[0], object, object[], object?][] = [
+        const rows: [string, ElectricityDevice, Values, object, object[], object?][] = [
             ["using power", device("x"), { "sensor.x": 27 }, using(27), []],
             ["using power, estimated", device("x", { isEstimated: true }), { "sensor.x": 27 }, using(27, true), []],
             ["a switched plug without a meter, over a TV that uses power", device("x", { ...plug, ...unmeasured, children: [device("tv")] }),
@@ -425,7 +448,7 @@ test.describe("a room's tree", () => {
                 breaker("x", { ...unmeasured, children: [device("plug", { switchEntityId: "switch.plug", children: [device("tv")] })] }),
                 { "switch.x": "on", "switch.plug": "off", "sensor.plug": 40, "sensor.tv": 40 }, on, feeds(1)],
             ["a breaker without a power sensor, over a measured branch with a plug that is off with a larger old reading", OLD_READING_BRANCH,
-                { "switch.x": "on", "sensor.branch": 100, "switch.plug": "off", "sensor.plug": 150, "sensor.tv": 150 }, using(100), feeds(1)],
+                { "switch.x": "on", "sensor.branch": 100, "switch.plug": "off", "sensor.plug": 150, "sensor.tv": 150 }, on, feeds(1)],
             ["an idle breaker", breaker("x", circuit), { "switch.x": "on", "sensor.x": 0 }, idle, feeds(1)],
             ["a room circuit without known devices", breaker("x", { ...unmeasured, ...circuit }), { "switch.x": "on" }, on, feeds(1)],
             ["a room circuit without a control", breaker("x", { switchEntityId: null, ...circuit }), { "sensor.x": 64 }, using(64), feeds(1)],
@@ -459,7 +482,7 @@ test.describe("a room's tree", () => {
             const notes = (option: string, state: string) => open(
                 [device("lamp", { ...plug, offInModes: ["n"] }), breaker("pump", { offInModes: ["n"] }), device("other", plug)],
                 { "switch.x": state, "sensor.lamp": 0, "sensor.other": 0, "switch.pump": state, "select.mode": option },
-                { modes: NIGHT },
+                { helman: NIGHT },
             ).tree.nodes.map((node) => node.notes.filter(({ type }) => type === "off_in_mode"));
             const night = [{ type: "off_in_mode", mode: "Night" }];
             expect(notes("1", "off")).toEqual([night, night, []]);
@@ -516,6 +539,41 @@ test.describe("a room's tree", () => {
         expect(rest(node(58.9, { countedAreaId: "a" }))).toEqual([undefined, 2]);
         // An old reading behind a cut
         expect(rest(node(76, { countedAreaId: "a" }, "off"))).toEqual([undefined, 2]);
+    });
+
+    test.describe("Helman's unmeasured power of a breaker", () => {
+        const gates = [device("gate_1"), device("gate_2")];
+        const values = { "switch.x": "on", "sensor.x": 17, "sensor.gate_1": 8, "sensor.gate_2": 8 };
+        const boxes = [box("main")];
+        /** The breaker for two gates, in its room. */
+        const openGates = (rest: number | string, overrides: Overrides = {}) => {
+            const { model, tree } = open([inBox("main", breaker("x", { children: gates, ...overrides }))], { ...values, "sensor.x_rest": rest }, { boxes });
+            const [{ otherThings, count }] = tree.nodes;
+            return { otherThings, count, room: model.rooms[0]!.total.power, box: model.boxes[0].total!.power };
+        };
+
+        test("of 0 W lists no other things, although the breaker reads a watt more than its devices", () => {
+            expect(openGates(0)).toEqual({ otherThings: undefined, count: 2, room: 16, box: 16 });
+        });
+
+        test("counts in the row, the room and the box as Helman has it, not as the readings leave it", () => {
+            expect(openGates(5)).toEqual({ otherThings: { power: { power: 5, isEstimated: false }, areaId: "a" }, count: 3, room: 21, box: 21 });
+        });
+
+        test("counts as 0 while it can't be read, and is none in an older Helman", () => {
+            const none = { otherThings: undefined, count: 2, room: 16, box: 16 };
+            expect(openGates("unavailable")).toEqual(none);
+            expect(openGates(5, { unmeasuredPowerEntityId: undefined })).toEqual(none);
+        });
+
+        test("is the shared power of a breaker for several rooms, which stays listed there while it can't be read", () => {
+            const openShared = (rest: number | string) => {
+                const { model } = open([breaker("x", { areaIds: ["a", "b"], children: gates })], { ...values, "sensor.x_rest": rest });
+                return [model.shared.total.power, computeSharedTree(model).nodes.map(({ device, otherThings }) => [device.id, otherThings?.power.power])];
+            };
+            expect(openShared(5)).toEqual([5, [["x", 5]]]);
+            expect(openShared("unavailable")).toEqual([0, [["x", undefined]]]);
+        });
     });
 
     test("a device with others under it is split into the room's part and the whole at every level, not in a room without an area", () => {
@@ -693,12 +751,11 @@ test.describe("a room's tree", () => {
             expect(lines("on").highlight("device", "x")!.lines).toEqual(["b > a: 2", "b > c: -"]);
         });
 
-        test("an old reading behind a cut takes nothing off what flows above it, only off the room's total", () => {
+        test("an old reading behind a cut, larger than the rest of the branch, leaves no flow above it, as Helman takes it off", () => {
             const { model, highlight } = open([inBox("main", OLD_READING_BRANCH)],
                 { "switch.x": "on", "sensor.branch": 100, "switch.plug": "off", "sensor.plug": 150, "sensor.tv": 150 }, { boxes });
-            for (const id of ["x", "branch"]) expect(highlight("device", id)!.lines).toEqual(["b > a: 1"]);
-            expect(highlight("box", "main")!.lines).toEqual(["b > a: 1"]);
-            expect(highlight("device", "plug")!.lines).toEqual(["b > a: -"]);
+            for (const id of ["x", "branch", "plug"]) expect(highlight("device", id)!.lines).toEqual(["b > a: -"]);
+            expect(highlight("box", "main")!.lines).toEqual(["b > a: -"]);
             expect(model.rooms[0]!.total.power).toBe(150);
         });
 
@@ -840,7 +897,7 @@ test.describe("a room's tree", () => {
         });
 
         test("breakers and what has devices under it show the shared part of the whole", () => {
-            // Not the 51 W that flow while the plug with the old reading is off
+            // Helman takes off the old reading of the plug too
             expect(powerOf(lights)).toEqual([20, 51]);
             expect(lights.otherThings).toEqual({ power: { power: 20, isEstimated: false }, areaId: null });
             expect(powerOf(quiet)).toEqual([0, 30]);
@@ -968,7 +1025,7 @@ test.describe("a room's tree", () => {
         test("the list has the boxes by their watts, equal ones in Helman's order and those without a reading last", () => {
             const [x, y, z] = ["x", "y", "z"].map((id) => inBox(id, device(id)));
             const boxes = ["empty", "x", "y", "z", "unread"].map((id) => box(id));
-            const order = (values: Parameters<typeof statesOf>[0]) => {
+            const order = (values: Values) => {
                 const { model } = open([x, y, z, inBox("unread", device("gone"))], values, { boxes });
                 // The way on the plan needs them in Helman's
                 expect(model.boxes.map(({ box }) => box.id)).toEqual(["empty", "x", "y", "z", "unread"]);
@@ -1141,7 +1198,7 @@ test.describe("a room's tree", () => {
             device("lamp", { switchEntityId: "light.lamp" }),
         ];
         const HOUSE = Object.values(POWERS).reduce((sum, power) => sum + power, 0);
-        const openHouse = (values: Parameters<typeof statesOf>[0] = {}) => open(DEVICES, {
+        const openHouse = (values: Values = {}) => open(DEVICES, {
             ...Object.fromEntries(Object.entries(POWERS).map(([id, power]) => [`sensor.${id}`, power])),
             "sensor.boiler": 450, "sensor.pump": 50, "switch.lights": "on", "switch.kettle": "on", "switch.off": "off", "light.lamp": "off",
             "sensor.house": HOUSE + 28, ...values,
@@ -1221,10 +1278,15 @@ test.describe("a room's tree", () => {
             }
         });
 
-        test("a watt under a breaker is explained once", () => {
-            const model = open([breaker("x", { children: [device("tv")] })], { "switch.x": "on", "sensor.x": 100, "sensor.tv": 80, "sensor.house": 130 }).model;
-            const [, rest] = getConsumers(model, { narrow: false, showsAll: false }).sections;
-            expect(rest.heading).toEqual({ unexplained: { power: 30, isEstimated: false } });
+        test("what no device explains is Helman's unmeasured power of the house, also without the house's reading", () => {
+            const getUnexplained = (rest: number | string, house: number | string = 130, helman: Partial<ElectricityTree> = {}) => {
+                const { model } = open([device("tv")], { "sensor.tv": 100, "sensor.house": house, "sensor.house_rest": rest }, { helman });
+                return getConsumers(model, { narrow: false, showsAll: false }).sections.map(({ heading }) => heading).slice(1);
+            };
+            for (const house of [130, "unavailable"]) expect(getUnexplained(27, house)).toEqual([{ unexplained: { power: 27, isEstimated: false } }]);
+            for (const rest of [0, 0.9, "unavailable"]) expect(getUnexplained(rest)).toEqual([]);
+            // An older Helman
+            expect(getUnexplained(27, 130, { houseUnmeasuredPowerEntityId: undefined })).toEqual([]);
         });
 
         test("a second tap ends at the consumer, also when it is in a box", () => {

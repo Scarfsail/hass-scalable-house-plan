@@ -66,9 +66,9 @@ export interface DeviceReading {
     isOn: boolean;
     /** Its power sensor in W; `null` without a readable one. */
     power: number | null;
-    /** What it uses itself, beyond the devices under it; `null` for a parent without a power sensor. */
+    /** What it uses itself: of a parent Helman's unmeasured power, `null` without a sensor for it. What can't be read is 0. */
     ownPower: number | null;
-    /** The same without what a meter behind a cut still reads: 0 in the states Cut and No power, and not taken off those above. */
+    /** The same without what a meter behind a cut still reads: 0 in the states Cut and No power. */
     livePower: number;
     parent?: DeviceReading;
     children: DeviceReading[];
@@ -102,6 +102,8 @@ export interface RoomElectricity {
 export interface ElectricityModel {
     /** The house's consumption; `undefined` without a reading. */
     house?: PowerTotal;
+    /** Helman's unmeasured power of the house in W; `null` without a reading. */
+    houseUnmeasured: number | null;
     /** Every device, parents before their children. */
     devices: DeviceReading[];
     /** By room index; `undefined` for a room without an area. */
@@ -141,7 +143,7 @@ export interface DeviceNode {
     children: DeviceNode[];
     /** The rows directly under it, also while they are not listed. */
     count: number;
-    /** What it reads beyond the devices under it, with the area that counts in, or `null` for none. In a room only what counts there. */
+    /** Helman's unmeasured power of it, from 1 W, with the area that counts in, or `null` for none. In a room only what counts there. */
     otherThings?: { power: PowerTotal; areaId: string | null };
 }
 
@@ -258,6 +260,7 @@ export function computeElectricity(tree: ElectricityTree, states: States, rooms:
         .sort((a, b) => b.ownPower! - a.ownPower!);
     return {
         house: getHousePower(tree, states),
+        houseUnmeasured: readPower(states, tree.houseUnmeasuredPowerEntityId),
         devices,
         rooms: rooms.map((room, index) => room.area ? computeRoom(devices, boxes, room.area) : undefined),
         shared: { total: sumOwnPower(shared), devices: shared },
@@ -384,10 +387,9 @@ function toConsumerSection(node: DeviceNode): TreeSection {
     return { heading: "consumer", nodes: [node], count: node.count };
 }
 
-/** What the house's meter reads beyond all devices, from 1 W; `undefined` without its reading. */
-function getUnexplained({ house, devices }: ElectricityModel): PowerTotal | undefined {
-    const power = house ? house.power - sumOwnPower(devices).power : 0;
-    return power >= USING_FROM_W ? { power, isEstimated: false } : undefined;
+/** What no device explains, from 1 W. */
+function getUnexplained({ houseUnmeasured }: ElectricityModel): PowerTotal | undefined {
+    return houseUnmeasured !== null && houseUnmeasured >= USING_FROM_W ? { power: houseUnmeasured, isEstimated: false } : undefined;
 }
 
 /** One level up from the selection, in the same list: the device it hangs on, else its room or its box; none from these, nor from a consumer. */
@@ -886,18 +888,16 @@ function sumOwnPower(devices: DeviceReading[], key: "ownPower" | "livePower" = "
     return { power, isEstimated: estimated > 0 && estimated > power / 2 };
 }
 
-/**
- * The devices with everything under them. The own power follows the Areas view of
- * Helman's card (`_ownParts` in its house-devices-section.ts), so that the totals agree.
- */
+/** The devices with everything under them. */
 function readDevices(devices: ElectricityDevice[], states: States): DeviceReading[] {
     const readings: DeviceReading[] = [];
-    /** Returns what the device and those under it account for, as their own and as their live power. */
-    const read = (device: ElectricityDevice, isCutAbove: boolean, parent?: DeviceReading): { own: number; live: number } => {
+    const read = (device: ElectricityDevice, isCutAbove: boolean, parent?: DeviceReading): void => {
         const controlId = getControlId(device);
         const isOff = controlId !== null && states[controlId]?.state === "off";
         const cuts = isOff && (device.isBreaker || device.children.length > 0);
-        const power = device.powerEntityId === null ? null : readPower(states, device.powerEntityId);
+        const power = readPower(states, device.powerEntityId);
+        const ownPower = device.children.length === 0 ? power ?? 0
+            : device.unmeasuredPowerEntityId ? readPower(states, device.unmeasuredPowerEntityId) ?? 0 : null;
         const watchedId = controlId ?? device.powerEntityId;
 
         let state: DeviceState;
@@ -909,24 +909,15 @@ function readDevices(devices: ElectricityDevice[], states: States): DeviceReadin
         else if (power !== null) state = "idle";
         else state = "unknown";
 
-        const reading: DeviceReading = { device, state, isOn: false, power, ownPower: null, livePower: 0, parent, children: [] };
+        const reading: DeviceReading = { device, state, isOn: false, power, ownPower, livePower: 0, parent, children: [] };
         readings.push(reading);
         parent?.children.push(reading);
 
-        const under = { own: 0, live: 0 };
-        for (const child of device.children) {
-            const { own, live } = read(child, isCutAbove || cuts, reading);
-            under.own += own;
-            under.live += live;
-        }
-        const getBeyond = (used: number) => device.children.length === 0 ? power ?? 0
-            : device.powerEntityId === null ? null : Math.max(0, (power ?? 0) - used);
-        reading.ownPower = getBeyond(under.own);
-        if (hasPower(reading)) reading.livePower = getBeyond(under.live) ?? 0;
+        if (hasPower(reading)) reading.livePower = ownPower ?? 0;
+        device.children.forEach((child) => read(child, isCutAbove || cuts, reading));
         // Without a control it has a reading, or what is under it uses power
         reading.isOn = hasPower(reading) && state !== "unreachable"
             && (controlId === null ? getStatus(reading).tone !== "off" : !["off", "closed"].includes(states[controlId].state));
-        return { own: under.own + (reading.ownPower ?? 0), live: under.live + reading.livePower };
     };
     devices.forEach((device) => read(device, false));
     return readings;
@@ -941,8 +932,9 @@ function isReadable(states: States, entityId: string): boolean {
     return !!state && state !== "unavailable" && state !== "unknown";
 }
 
-function readPower(states: States, entityId: string): number | null {
-    if (!isReadable(states, entityId)) return null;
+/** In W; `null` without a sensor or a reading. */
+function readPower(states: States, entityId: string | null | undefined): number | null {
+    if (!entityId || !isReadable(states, entityId)) return null;
     const { state, attributes } = states[entityId];
     const unit: string | undefined = attributes.unit_of_measurement;
     // Without a unit it is W; mW is not MW
