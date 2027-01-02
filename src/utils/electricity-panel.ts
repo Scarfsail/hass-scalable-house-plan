@@ -22,6 +22,8 @@ export interface PanelMemory {
     height?: number;
     /** Beside the plan. */
     folded: ElectricityList[];
+    /** Watts in the rows instead of toggles. */
+    showsWatts?: boolean;
 }
 
 export function getPanelLimits(card: { width: number; height: number }, narrow: boolean): PanelLimits {
@@ -37,9 +39,9 @@ export function limitPanelSize(size: number, { min, max }: PanelLimits): number 
 /** Nothing without a storage or with a content that can't be read. */
 export function readPanelMemory(): PanelMemory {
     try {
-        const { width, height, folded } = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}");
+        const { width, height, folded, showsWatts } = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}");
         const toSize = (value: unknown) => typeof value === "number" ? value : undefined;
-        return { width: toSize(width), height: toSize(height), folded: Array.isArray(folded) ? folded : [] };
+        return { width: toSize(width), height: toSize(height), folded: Array.isArray(folded) ? folded : [], showsWatts: showsWatts === true };
     } catch {
         return { folded: [] };
     }

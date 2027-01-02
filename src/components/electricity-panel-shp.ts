@@ -1,4 +1,4 @@
-import { LitElement, css, html, nothing } from "lit";
+import { LitElement, css, html, nothing, type TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import type { HomeAssistant } from "../../types/ha";
 import type { ScalableHousePlanConfig } from "../cards/scalable-house-plan";
@@ -8,21 +8,25 @@ import {
     getBoxSections,
     getConsumers,
     getFoundSections,
+    getListedRooms,
     getPlaceSections,
+    getRoomsByName,
     getRoomsByPower,
     getRoomsWithoutUse,
     keepSelection,
     searchElectricity,
+    type CompareNames,
     type ElectricityList,
     type ElectricityMatches,
     type ElectricityModel,
+    type ElectricityPlace,
     type ElectricitySelection,
     type TreeSection,
 } from "../utils/electricity";
 import { readPanelMemory, savePanelMemory } from "../utils/electricity-panel";
 import { hasHelmanHouseStatus } from "../utils/helman";
 import { wordsOf, type NameMatch } from "../utils/name-search";
-import { electricityStyles, renderPower } from "./electricity-ui";
+import { electricityStyles, switchStyles } from "./electricity-ui";
 import type { ElectricityTreeElement } from "./electricity-tree-shp";
 import "./electricity-tree-shp";
 
@@ -40,7 +44,7 @@ const TITLES: Record<ElectricityList, string> = { ...TABS, boxes: "boxes" };
 @customElement("electricity-panel-shp")
 export class ElectricityPanel extends LitElement {
     // Static styles
-    static styles = [...electricityStyles, css`
+    static styles = [...electricityStyles, switchStyles, css`
         :host {
             display: block;
             isolation: isolate;
@@ -52,11 +56,14 @@ export class ElectricityPanel extends LitElement {
             font-size: 15px;
         }
 
+        /* When all of it doesn't fit, the switch is on a second line, at the right */
         .header {
             position: relative;
             z-index: 2;
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
+            justify-content: flex-end;
             gap: 8px;
             box-sizing: border-box;
             min-height: 60px;
@@ -79,7 +86,6 @@ export class ElectricityPanel extends LitElement {
             margin: 0 6px 8px;
         }
 
-        /* A long name of the house mode is cut instead of it */
         .title {
             flex: none;
             font-size: 18px;
@@ -97,18 +103,35 @@ export class ElectricityPanel extends LitElement {
             background: color-mix(in srgb, var(--primary-text-color) 8%, transparent);
         }
 
-        .total {
-            font-size: 22px;
-            font-weight: 500;
-            line-height: 26px;
+        .mode {
+            background: color-mix(in srgb, var(--primary-text-color) 8%, transparent);
         }
 
+        .mode .half {
+            --tone-color: currentcolor;
+            height: 32px;
+            padding: 0 8px;
+        }
+
+        .mode .half:not(.lit) {
+            color: var(--secondary-text-color);
+        }
+
+        /* As wide for any watts, so that new ones don't wrap the header */
+        .mode .half:last-child {
+            min-width: 58px;
+        }
+
+        /* A long name is cut, but the switch wraps before less than a short one is left */
         .house-mode {
             display: flex;
             align-items: center;
-            gap: 6px;
+            gap: 4px;
+            flex: 1 1 110px;
             min-width: 0;
-            padding: 6px 8px 6px 12px;
+            max-width: max-content;
+            box-sizing: border-box;
+            padding: 6px 4px 6px 10px;
             border: 1px solid color-mix(in srgb, var(--tone-color, var(--secondary-text-color)) 60%, transparent);
             border-radius: 999px;
             background: color-mix(in srgb, var(--tone-color, var(--secondary-text-color)) 15%, transparent);
@@ -147,7 +170,6 @@ export class ElectricityPanel extends LitElement {
         .summary .total {
             color: var(--secondary-text-color);
             font-size: 13px;
-            font-weight: 400;
             line-height: 18px;
         }
 
@@ -253,6 +275,8 @@ export class ElectricityPanel extends LitElement {
     // Private properties
     private _localize!: LocalizeFunction;
     private _matches?: ElectricityMatches;  // Of the search, missing without a word
+    private _language?: string;
+    private _compareNames!: CompareNames;  // In this language
     private _tapped?: { row: HTMLElement; top: number };  // The row that has changed the selection, and where it was on the screen
 
     // Public properties
@@ -273,6 +297,7 @@ export class ElectricityPanel extends LitElement {
     @state() private _showsAllConsumers = false;
     @state() private _tab: ElectricityList = "rooms";  // The open one, under the plan
     @state() private _folded = readPanelMemory().folded;  // Beside the plan
+    @state() private _showsWatts = readPanelMemory().showsWatts ?? false;  // Instead of the toggles
 
     constructor() {
         super();
@@ -282,6 +307,11 @@ export class ElectricityPanel extends LitElement {
     // Lifecycle methods
     willUpdate(changedProperties: Map<string, unknown>) {
         this._localize = getLocalizeFunction(this.hass);
+        const language = this.hass.locale?.language ?? this.hass.language;
+        if (language !== this._language) {
+            this._language = language;
+            this._compareNames = new Intl.Collator(language, { numeric: true }).compare;
+        }
         if (["electricity", "config", "_searchText"].some((key) => changedProperties.has(key))) {
             this._matches = this._search(this._searchText);
         }
@@ -303,7 +333,7 @@ export class ElectricityPanel extends LitElement {
         }
         // Under the title or the tabs. Not while searching: Chrome scrolls to what is typed too, and that is in the header.
         this.style.scrollPaddingTop = this._searchText === undefined ? `${TITLE_PX}px` : "";
-        if (["selection", "narrow"].some((key) => changedProperties.has(key)) || (isTextChanged && hadWord !== hasWord)) {
+        if (["selection", "narrow", "_showsWatts"].some((key) => changedProperties.has(key)) || (isTextChanged && hadWord !== hasWord)) {
             this._showSelection();
         }
     }
@@ -326,12 +356,12 @@ export class ElectricityPanel extends LitElement {
     // Private helper methods
     private _renderHeader() {
         const { house } = this.electricity;
-        const total = house ? renderPower(formatPower(house), undefined, this._localize, "total") : nothing;
+        const total = house ? html`<span class="total">${formatPower(house)}</span>` : undefined;
         const title = html`<div class="title">${this._localize("electricity.house")}</div>`;
         if (this._searchText !== undefined) {
             return html`
                 <div class="header searching">
-                    <div class="summary">${title}${total}</div>
+                    <div class="summary">${title}${total ?? nothing}</div>
                     ${this._renderSearchField(this._searchText)}
                 </div>
             `;
@@ -344,10 +374,21 @@ export class ElectricityPanel extends LitElement {
                     <ha-icon icon="mdi:magnify"></ha-icon>
                 </button>
                 ${this._renderHouseMode()}
-                ${total}
+                ${this._renderModeSwitch(total)}
             </div>
             ${hasStatus && this.showSources
                 ? html`<helman-house-status class="sources" variant="sources" .hass=${this.hass}></helman-house-status>` : nothing}
+        `;
+    }
+
+    /** The half of what the rows show now is lit; a tap on either one shows the other. */
+    private _renderModeSwitch(total?: TemplateResult) {
+        const label = this._localize(this._showsWatts ? "electricity.show_toggles" : "electricity.show_watts");
+        return html`
+            <button class="switch mode" title=${label} aria-label=${label} @click=${this._toggleMode}>
+                <span class="half ${this._showsWatts ? "" : "lit"}"><ha-icon icon="mdi:toggle-switch-outline"></ha-icon></span>
+                <span class="half ${this._showsWatts ? "lit" : ""}">${total ?? html`<ha-icon icon="mdi:flash"></ha-icon>`}</span>
+            </button>
         `;
     }
 
@@ -378,7 +419,7 @@ export class ElectricityPanel extends LitElement {
         if (rooms.length + devices.size + boxes.size === 0) {
             return html`<div class="no-match">${this._localize("electricity.search_none").replace("{text}", () => this._searchText!.trim())}</div>`;
         }
-        const found = getFoundSections(this.electricity, this.hass, this.config, matches, this.selection);
+        const found = getFoundSections(this.electricity, this.hass, this.config, matches, this.selection, this._byName);
         return html`
             <div class="found">
                 ${(["rooms", "consumers", "boxes"] as const).map((list) => this._renderFoundList(list, found[list], match))}
@@ -442,19 +483,24 @@ export class ElectricityPanel extends LitElement {
         switch (list) {
             case "rooms": return this._renderRooms();
             case "consumers": return this._renderConsumers();
-            case "boxes": return this._renderTree("boxes", getBoxSections(this.electricity, this.selection));
+            case "boxes": return this._renderTree("boxes", getBoxSections(this.electricity, this.selection, this._byName));
         }
     }
 
-    /** The rooms that use power, the shared power, and the other rooms: all of them, or only the open one. */
+    /** With watts the rooms that use power, the shared power, and the other listed ones: all of them, or only the open one. With toggles the listed rooms, then the shared power. */
     private _renderRooms() {
-        const others = getRoomsWithoutUse(this.electricity);
-        const isOpen = (index: number) => this.selection?.list === "rooms" && this.selection.place === index;
-        const listed = this._showsAllRooms ? others : others.filter(isOpen);
-        const places = [...getRoomsByPower(this.electricity), ...(this.electricity.shared.devices.length > 0 ? ["shared" as const] : []), ...listed];
+        const shared = this.electricity.shared.devices.length > 0 ? ["shared" as const] : [];
+        const renderPlaces = (places: ElectricityPlace[]) =>
+            this._renderTree("rooms", getPlaceSections(this.electricity, this.hass, this.config, places, this.selection, this._byName));
+        const openPlace = this.selection?.list === "rooms" ? this.selection.place : undefined;
+        const rooms = getListedRooms(this.electricity, this.hass, this.config, openPlace);
+        if (!this._showsWatts) return renderPlaces([...getRoomsByName(this.hass, this.config, rooms, this._compareNames), ...shared]);
+
+        const others = getRoomsWithoutUse(this.electricity, rooms);
+        const listed = this._showsAllRooms ? others : others.filter((index) => index === openPlace);
         const hiddenCount = others.length - listed.length;
         return html`
-            ${this._renderTree("rooms", getPlaceSections(this.electricity, this.hass, this.config, places, this.selection))}
+            ${renderPlaces([...getRoomsByPower(this.electricity), ...shared, ...listed])}
             ${hiddenCount > 0 || (this._showsAllRooms && others.length > 0)
                 ? this._renderMore("rooms", hiddenCount, this._showsAllRooms, () => { this._showsAllRooms = !this._showsAllRooms; }) : nothing}
         `;
@@ -462,7 +508,7 @@ export class ElectricityPanel extends LitElement {
 
     private _renderConsumers() {
         const { sections, hiddenCount, hiddenOffCount, isLong } = getConsumers(
-            this.electricity, { narrow: this.narrow, showsAll: this._showsAllConsumers }, this.selection);
+            this.electricity, { narrow: this.narrow, showsAll: this._showsAllConsumers }, this.selection, this._byName);
         const note = hiddenOffCount > 0 ? localizeCount(this._localize, "electricity.more_off", hiddenOffCount) : undefined;
         return html`
             ${this._renderTree("consumers", sections)}
@@ -503,12 +549,23 @@ export class ElectricityPanel extends LitElement {
                 .rooms=${this.config.rooms}
                 .sections=${sections}
                 .list=${list}
+                .showsWatts=${this._showsWatts}
                 .selection=${this.selection}
                 .onSelect=${this._select}
                 .onOpenBox=${this._openBox}
                 .match=${match}
             ></electricity-tree-shp>
         `;
+    }
+
+    /** The order of the lists with toggles; missing with watts. */
+    private get _byName(): CompareNames | undefined {
+        return this._showsWatts ? undefined : this._compareNames;
+    }
+
+    private _toggleMode() {
+        this._showsWatts = !this._showsWatts;
+        savePanelMemory({ showsWatts: this._showsWatts });
     }
 
     /** Another tab starts at its top, with nothing selected; a tap on the open one returns to the header. */

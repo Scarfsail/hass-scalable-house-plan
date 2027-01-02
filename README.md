@@ -36,7 +36,7 @@ Scalable House Plan is a Lovelace card. Give it a picture of your floor plan, ou
 </tr>
 </table>
 
-**Fifteen element types,** from state icons and sensor gauges to a thermostat control, gate buttons, cameras, info boxes and groups. **Rooms as dashboards** turn a room into a dark wall screen for readings. **An electricity view**, with [Helman](https://github.com/Scarfsail/hass-helman), colours the rooms by the power they use now, marks those without it, shows where the power comes from, lists the largest consumers, and shows which breaker and distribution box every device hangs on. **A visual editor** lets you drag room corners and elements on the picture. Made for wall tablets and phones: pinch to zoom, and updates throttled to keep busy houses smooth.
+**Fifteen element types,** from state icons and sensor gauges to a thermostat control, gate buttons, cameras, info boxes and groups. **Rooms as dashboards** turn a room into a dark wall screen for readings. **An electricity view**, with [Helman](https://github.com/Scarfsail/hass-helman), colours the rooms by the power they use now, marks those without it, shows where the power comes from, lists the consumers, switches breakers and devices on and off, and shows which breaker and distribution box every device hangs on. **A visual editor** lets you drag room corners and elements on the picture. Made for wall tablets and phones: pinch to zoom, and updates throttled to keep busy houses smooth.
 
 ## Install
 
