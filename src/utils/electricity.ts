@@ -168,8 +168,8 @@ export interface PlaceTree {
 
 /** The outermost row of a list, with the rows it lists while it is open. */
 export interface TreeSection {
-    /** A consumer is its own heading: the only one of the nodes. */
-    heading: { place: ElectricityPlace } | BoxReading | "consumer" | { unexplained: PowerTotal };
+    /** A consumer is its own heading: the only one of the nodes. A place is on when anything in it is: the colour of a room's icon. */
+    heading: { place: ElectricityPlace; isOn: boolean } | BoxReading | "consumer" | { unexplained: PowerTotal };
     nodes: DeviceNode[];
     /** In a room, below the others. */
     unknown?: DeviceNode[];
@@ -321,20 +321,6 @@ function computePlaceTree(
     return place === "shared" ? computeSharedTree(model, compareNames) : computeRoomTree(model, hass, rooms[place], element_defaults, compareNames);
 }
 
-// Computed once for a room object: a change in Helman or in the registry may need a page refresh
-const roomCounts = new WeakMap<Room, number>();
-
-/** How many rows are on the first level of the room. */
-export function getRoomCount(model: ElectricityModel, hass: HomeAssistant, room: Room, elementDefaults?: ElementDefaultConfig[]): number {
-    let count = roomCounts.get(room);
-    if (count === undefined) {
-        const { nodes, unknown } = computeRoomTree(model, hass, room, elementDefaults);
-        count = nodes.length + unknown.length;
-        roomCounts.set(room, count);
-    }
-    return count;
-}
-
 /** The rooms and the shared power as sections, with everything in the one that is selected or that a selected device is in. */
 export function getPlaceSections(
     model: ElectricityModel,
@@ -345,11 +331,16 @@ export function getPlaceSections(
     compareNames?: CompareNames,
 ): TreeSection[] {
     const openPlace = selection?.list === "rooms" ? selection.place : undefined;
-    return places.map((place) => ({
-        heading: { place },
-        ...(place === openPlace ? computePlaceTree(model, hass, config, place, compareNames) : { nodes: [] }),
-        count: place === "shared" ? computeSharedTree(model).nodes.length : getRoomCount(model, hass, config.rooms[place], config.element_defaults),
-    }));
+    const isAnyOn = ({ isOn, children }: DeviceNode): boolean => isOn || children.some(isAnyOn);
+    return places.map((place) => {
+        const tree = computePlaceTree(model, hass, config, place, compareNames);
+        const rows = [...tree.nodes, ...tree.unknown];
+        return {
+            heading: { place, isOn: rows.some(isAnyOn) },
+            ...(place === openPlace ? tree : { nodes: [] }),
+            count: rows.length,
+        };
+    });
 }
 
 /**

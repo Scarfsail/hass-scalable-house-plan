@@ -300,7 +300,7 @@ export class ElectricityTreeElement extends LitElement {
         const boxes = isRoom && isOpen && heading.place !== "shared" ? this.electricity.rooms[heading.place]?.boxes ?? [] : [];
         return html`
             <div class="section ${isOpen ? "framed" : ""}">
-                ${this._renderHeading(isRoom ? this._getRoomRow(heading.place) : this._getBoxRow(heading), selection, count, isSelected, hasSelectedDevice)}
+                ${this._renderHeading(isRoom ? this._getRoomRow(heading.place, heading.isOn) : this._getBoxRow(heading), selection, count, isSelected, hasSelectedDevice)}
                 ${items(nodes)}
                 ${unknown.length > 0 ? html`<div class="caption">${this._localize("electricity.not_in_helman")}</div>${items(unknown)}` : nothing}
                 ${isRoom && isOpen && nodes.length + unknown.length + boxes.length === 0 ? html`<div class="empty">${this._localize("electricity.no_devices")}</div>` : nothing}
@@ -309,7 +309,7 @@ export class ElectricityTreeElement extends LitElement {
         `;
     }
 
-    private _getRoomRow(place: ElectricityPlace): HeadingRow {
+    private _getRoomRow(place: ElectricityPlace, isOn: boolean): HeadingRow {
         const { rooms, shared } = this.electricity;
         const isUsing = ({ power }: PowerTotal) => power >= USING_FROM_W;
         if (place === "shared") {
@@ -320,11 +320,12 @@ export class ElectricityTreeElement extends LitElement {
         }
         const room = rooms[place];
         const row = { icon: room?.largest?.device.icon ?? DEFAULT_DEVICE_ICON, name: getRoomName(this.hass, this.rooms[place]) };
+        const on = isOn ? "on" : "";
         // Without an area it has no watts
-        if (!room) return { ...row, className: "room" };
-        if (isWithoutPower(room)) return { ...row, className: "room no_power", value: this._localize("electricity.no_power") };
+        if (!room) return { ...row, className: `room ${on}` };
+        if (isWithoutPower(room)) return { ...row, className: `room no_power ${on}`, value: this._localize("electricity.no_power") };
         return {
-            ...row, className: `room ${isUsing(room.total) ? "using on" : ""}`, value: formatPower(room.total), power: room.total,
+            ...row, className: `room ${isUsing(room.total) ? "using" : ""} ${on}`, value: formatPower(room.total), power: room.total,
             note: room.withoutPower.map((circuit) => this._localize(`electricity.${circuit}_off`)).join(" · "),
         };
     }

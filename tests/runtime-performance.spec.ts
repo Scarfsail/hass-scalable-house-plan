@@ -3195,6 +3195,25 @@ test.describe("Scalable House Plan - electricity view", () => {
                 expect(await colorOf(boxRow(page, "sub").locator(".icon ha-icon"))).toBe(secondary);
                 expect(await countLooks(boxRow(page, "sub"))).toEqual([card, secondary]);
                 expect(await colorOf(boxRow(page, "sub").locator(".value"))).toBe(green);
+
+                // Only the breaker for lights is on, in the open room and in a closed one, and uses nothing
+                const mode = panel(page).locator(".mode");
+                const expectRoomIcons = async (color: string) => {
+                    for (const index of [0, 1]) expect(await colorOf(roomRow(page, index).locator(".icon ha-icon"))).toBe(color);
+                };
+                await tap(page, moreRooms(page));
+                await push(page, { "sensor.shp_lights": power(0), "sensor.shp_lights_rest": power(0), "sensor.shp_kids_lamp": { state: "unavailable" } });
+                await idle(page);
+                await expectRoomIcons(orange);
+                await tap(page, mode);
+                await expectRoomIcons(orange);
+                // The closed room keeps the old reading of its lamp
+                await push(page, { "switch.shp_lights": { state: "off" }, "sensor.shp_kids_lamp": power(8) });
+                await idle(page);
+                await expectRoomIcons(secondary);
+                await tap(page, mode);
+                await expectRoomIcons(secondary);
+                expect(await colorOf(roomRow(page, 1).locator(".value"))).toBe(green);
             });
         }
 
@@ -4188,9 +4207,9 @@ test.describe("Scalable House Plan - electricity view", () => {
 
                 await search(page, "garaz");
                 await expect(found(page).locator(".label")).toHaveText(["Místnosti"]);
-                // It uses nothing now
+                // It uses nothing now, but its breaker is on
                 await expect(found(page).locator(".row.room .value")).toHaveText("0 W");
-                await expect(found(page).locator(".row.room")).not.toHaveClass(/using|on\b/);
+                await expect(found(page).locator(".row.room")).toHaveClass(/room +on/);
                 await search(page, " ");
                 await expect(found(page)).toHaveCount(0);
                 await expect(boxRow(page, "main")).toBeVisible();
