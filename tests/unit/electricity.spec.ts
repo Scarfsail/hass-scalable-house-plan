@@ -16,6 +16,7 @@ import {
     getElectricityViewOptions,
     getHousePower,
     getHouseShare,
+    getListedRooms,
     getPowerColor,
     getPlaceSections,
     getPowerLevel,
@@ -292,14 +293,52 @@ test.describe("totals", () => {
         const model = compute(["a", "b", "c", "d"].map((id) => device(id, { areaIds: [id] })),
             { "sensor.a": 40, "sensor.b": 0.9, "sensor.c": 1, "sensor.d": 700 }, ["a", "b", "c", "d", undefined].map(room));
         expect(getRoomsByPower(model)).toEqual([3, 0, 2]);
-        expect(getRoomsWithoutUse(model)).toEqual([1, 4]);
+        expect(getRoomsWithoutUse(model, [0, 1, 2, 3, 4])).toEqual([1, 4]);
     });
 
     test("of the rooms below 1 W those without any power are first", () => {
         const both = (id: string) => breaker(id, { areaIds: [id], roomCircuit: ["lights", "sockets"] });
         const model = compute([both("b"), breaker("c", { areaIds: ["c"], roomCircuit: ["lights"] }), both("d"), device("e", { areaIds: ["e"] })],
             { "switch.b": "on", "switch.c": "off", "switch.d": "off", "sensor.e": 5 }, ["a", "b", "c", "d", "e"].map(room));
-        expect(getRoomsWithoutUse(model)).toEqual([3, 0, 1, 2]);
+        expect(getRoomsWithoutUse(model, [0, 1, 2, 3, 4])).toEqual([3, 0, 1, 2]);
+    });
+
+    test("only rooms with a device or a box from Helman are listed, whatever their state, and the open one", () => {
+        const byName = new Intl.Collator("en").compare;
+        const placed = (entity: string) => [{ entity, plan: {} }];
+        const rooms: Room[] = [
+            { ...room("a"), name: "Room with a device" },
+            { ...room(), name: "Placed room", entities: placed("switch.pump") },
+            { ...room("c"), name: "Box room" },
+            { ...room("d"), name: "Empty room" },
+            { ...room(), name: "Info panel room", entities: placed("light.x") },
+        ];
+        const tree = { ...treeOf(
+            breaker("sockets", { roomCircuit: ["lights", "sockets"], children: [device("solar pannel")] }),
+            device("pump", { areaIds: [], entityIds: ["switch.pump"], switchEntityId: "switch.pump" }),
+        ), boxes: [{ id: "main", displayName: "Main", areaId: "c", fedBy: null, backedUp: false }] };
+        const on: Values = { "switch.sockets": "on", "sensor.sockets": 60, "sensor.solar pannel": 60, "switch.pump": "on", "sensor.pump": 40, "light.x": "on" };
+        for (const [values, withoutUse] of [
+            [on, [1, 2]],
+            [{ ...on, "sensor.sockets": 0, "sensor.solar pannel": 0, "switch.pump": "off", "sensor.pump": 0 }, [0, 1, 2]],
+            [{ ...on, "switch.sockets": "off", "sensor.sockets": 0, "sensor.solar pannel": 0 }, [0, 1, 2]],
+            [{ "switch.sockets": "unavailable", "switch.pump": "unavailable" }, [0, 1, 2]],
+        ] as const) {
+            const states = statesOf(values as Values);
+            const hass = { states } as HomeAssistant;
+            const model = computeElectricity(tree, states, rooms);
+            const listed = getListedRooms(model, hass, { rooms });
+            expect(listed).toEqual([0, 1, 2]);
+            expect(getRoomsByName(hass, { rooms }, listed, byName)).toEqual([2, 1, 0]);
+            expect(getRoomsWithoutUse(model, listed)).toEqual(withoutUse);
+            expect(searchElectricity(model, hass, { rooms }, "room")!.rooms).toEqual([0, 1, 2]);
+            // The room is no match, so a close spelling of a device is
+            const { rooms: found, devices } = searchElectricity(model, hass, { rooms }, "panel")!;
+            expect([found, [...devices]]).toEqual([[], ["solar pannel"]]);
+
+            expect(([0, 3, 4, "shared"] as const).map((place) => getListedRooms(model, hass, { rooms }, place)))
+                .toEqual([[0, 1, 2], [0, 1, 2, 3], [0, 1, 2, 4], [0, 1, 2]]);
+        }
     });
 });
 
@@ -1339,7 +1378,7 @@ test.describe("a room's tree", () => {
 
         function search(text: string) {
             const { model, hass, rooms } = open(HOUSE, VALUES, {
-                boxes: [box("main", { areaId: "a" }), box("garage box"), box("spare")], entities: [{ entity: "switch.garland", plan: {} }],
+                boxes: [box("main", { areaId: "a" }), box("garage box"), box("spare", { areaId: "e" })], entities: [{ entity: "switch.garland", plan: {} }],
             });
             Object.assign(hass, { areas: Object.fromEntries(Object.entries(AREAS).map(([id, name]) => [id, { name }])) });
             return { model, hass, rooms, matches: searchElectricity(model, hass, { rooms }, text) };
@@ -1485,7 +1524,7 @@ test.describe("a room's tree", () => {
             "switch.lights": "on", "sensor.lights": 100, "sensor.lamp 10": 50, "sensor.lamp 2": 5, "sensor.hall lamp": 7, "switch.dryer": "off", "sensor.dryer": 0,
             "sensor.čerpadlo": 30, "sensor.camera": 0, "sensor.house": 900, "light.spot_10": "on", "light.spot_2": "off", ...values,
         }, {
-            boxes: [box("box 10"), box("box 2"), box("box 1")],
+            boxes: [box("box 10"), box("box 2"), box("box 1", { areaId: "d" })],
             entities: [{ entity: "light.spot_10", plan: {} }, { entity: "light.spot_2", plan: {} }],
         });
         const openLights = ["lights", ["hall lamp", "lamp 2", "lamp 10"]];
@@ -1530,11 +1569,11 @@ test.describe("a room's tree", () => {
             expect(getPlaceSections(model, hass, { rooms }, [0], undefined, byName)[0].count).toBe(4);
         });
 
-        test("the rooms, all or the found ones, and what else a search finds", () => {
+        test("the rooms, all the listed or the found ones, and what else a search finds", () => {
             const { model, hass, rooms } = openHouse();
             const names = { a: "Room 10", b: "Room 9", c: "Hall", d: "room 1", e: "Šatna" };
             Object.assign(hass, { areas: Object.fromEntries(Object.entries(names).map(([id, name]) => [id, { name }])) });
-            expect(getRoomsByName(hass, { rooms }, byName).map((index) => rooms[index].area)).toEqual(["c", "d", "b", "a", "e"]);
+            expect(getRoomsByName(hass, { rooms }, [0, 1, 2, 3, 4], byName).map((index) => rooms[index].area)).toEqual(["c", "d", "b", "a", "e"]);
 
             const find = (text: string, compareNames?: typeof byName) => {
                 const found = getFoundSections(model, hass, { rooms }, searchElectricity(model, hass, { rooms }, text)!, undefined, compareNames);

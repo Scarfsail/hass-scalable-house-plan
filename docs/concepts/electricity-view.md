@@ -81,7 +81,7 @@ The right side of the rows has either toggles, to switch what you have found, or
 - **A gate or an awning** that has only a cover shows its state as a word. So does a climate or a media player that can't be turned on and off. The controls are in the detail of each, behind the round icon.
 - **Everything else** has nothing on the right: a device without a control, the shared power, the boxes, and a room that has power.
 
-With toggles everything is listed, sorted by name, so no toggle moves under your finger and what you switch off stays in its place. "Other things" and "Not explained by any device" are left out, because they come and go with the power.
+With toggles the lists are never shortened and are sorted by name, so no toggle moves under your finger and what you switch off stays in its place. "Other things" and "Not explained by any device" are left out, because they come and go with the power.
 
 ![The electricity view with watts](../assets/images/electricity-watts.png){ .shot }
 
@@ -110,7 +110,9 @@ The size, the folded lists and the choice of toggles or watts are remembered in 
 
 ### The rooms
 
-With toggles all rooms are listed by name, then the power [shared between rooms](#shared-between-rooms). With watts the rooms that use at least 1 W are first, the largest on top, then the shared power. The order follows the watts as they change, and **Show 6 more rooms** lists the rest: first the rooms without any power, then the others as in the card's configuration.
+The list has the rooms in which Helman has something: a device that serves the room's area or has its element placed in the room, or a distribution box. A room that exists only on the plan, for example for an info panel, would be an empty row, so it is left out, also when it has devices that Helman doesn't know. What is switched off, without power or not reachable still counts, so no room leaves the list because of its state.
+
+With toggles the rooms are listed by name, then the power [shared between rooms](#shared-between-rooms). With watts the rooms that use at least 1 W are first, the largest on top, then the shared power. The order follows the watts as they change, and **Show 3 more rooms** lists the rest of them: first the rooms without any power, then the others as in the card's configuration.
 
 A room whose breakers are all off has "No power". When only some of them are, it has the note "A breaker for lights is off", "A breaker for sockets is off" or both. A room without an area has no watts.
 
@@ -127,7 +129,7 @@ A room whose breakers are all off has "No power". When only some of them are, it
 
 **A second tap** goes one level up: from a device to its plug or breaker, from there to the room or the box, and on the outermost row it closes it. One thing is selected in the whole panel, so opening another row closes the first one. A blue frame is around what is open, and another one around the selected breaker or plug with everything under it.
 
-**A tap on the plan** opens the same room in the list, and the list scrolls to it. When the rooms are folded, or another tab is open, it opens them too. With watts a room that isn't listed, because it uses nothing, joins the list while it is open, and an open room stays listed when it stops using power. Only a room with `show_as_dashboard` opens its usual detail on the plan, and in its place from the list.
+**A tap on the plan** opens the same room in the list, and the list scrolls to it. When the rooms are folded, or another tab is open, it opens them too. A room that isn't listed joins the list while it is open: one in which Helman has nothing, and with watts also one that uses nothing. With watts an open room stays listed when it stops using power. Only a room with `show_as_dashboard` opens its usual detail on the plan, and in its place from the list.
 
 A tap on the **round icon** of a device or a breaker selects it and opens its detail in Helman, or Home Assistant's more-info for a device that Helman doesn't know. Only a tap on a [toggle](#toggles-or-watts) switches anything.
 
@@ -228,7 +230,7 @@ A box counts what **its own breakers and devices** use, not the boxes it feeds, 
 
 ![The rooms, breakers, devices and distribution boxes found by a name](../assets/images/electricity-search.png){ .shot }
 
-*"room" finds five rooms, two breakers and two air conditioners under a third one, and both boxes in the utility room.*
+*"room" finds four rooms, two breakers and two air conditioners under a third one, and both boxes in the utility room.*
 
 The magnifier in the header finds a room, a box, a breaker or a device by its name in the whole house, so you don't need to know its room or its breaker. While you search, the title and the watts are one small line above the field, and the house mode and the switch between toggles and watts are hidden. The results have what you chose there, toggles or watts, in the same order as the lists. The cross in the field or Esc closes the search and brings the normal lists back.
 
@@ -236,7 +238,7 @@ A name matches when it contains **every word** you type, in any order, whatever 
 
 The result has the three lists of the panel, each only when something in it matches, with the matching letters marked:
 
-- **Rooms** with a matching name, also those that use nothing now. A tap opens the room right in the result, with everything in it, by the same rules as in the normal list.
+- **Rooms** with a matching name, also those that use nothing now, but only those [in which Helman has something](#the-rooms). A tap opens the room right in the result, with everything in it, by the same rules as in the normal list.
 - **Consumers** has every matching breaker and device, under the breaker or plug it hangs on. The rows that don't match are left out, but the number on an icon still counts them. A tap selects a row and lists more: everything under a breaker or a plug. A second tap unselects it and leaves only the matches.
 - **Distribution boxes** only with a matching name, not because of the devices in them. A tap opens the box right in the result, by the same rules as in the normal list.
 

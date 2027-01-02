@@ -1238,8 +1238,9 @@ test.describe("Scalable House Plan - electricity view", () => {
             tree: { ...TREE, devices: [
                 circuit("l", areas.slice(1, 3), ["lights"]), circuit("s1", [areas[2], areas[3]], ["sockets"]), circuit("s2", [areas[2]], ["sockets"]),
                 circuit("all", [areas[4], areas[5]], ["lights", "sockets"]), circuit("on", [areas[5]], ["lights"]), device("tv", [areas[5]]),
+                device("idle", [areas[0]]), device("placed", []),
             ] },
-            rooms: [{ ...ROOMS[0], name: "No area", area: undefined }, ...areas.map((area) => ({ ...ROOMS[0], name: area, area }))],
+            rooms: [{ ...ROOMS[0], name: "No area", area: undefined, entities: [{ entity: "sensor.shp_placed", plan: { left: 50, top: 50 } }] }, ...areas.map((area) => ({ ...ROOMS[0], name: area, area }))],
         });
         await push(page, { ...Object.fromEntries(["l", "s1", "all"].map((id) => [`switch.shp_${id}`, { state: "off" }])), "switch.shp_s2": { state: "on" }, "switch.shp_on": { state: "on" } });
         await idle(page);
@@ -1606,13 +1607,31 @@ test.describe("Scalable House Plan - electricity view", () => {
         expect(await faint()).toEqual([false, false]);
     });
 
-    test("a room without devices says so", async ({ page }) => {
+    test("a room with nothing from Helman is listed only while it is open, and says so", async ({ page }) => {
         await setupElectricity(page, { rooms: [{ ...ROOMS[0], name: "Hall", area: "shp_area_e", entities: [] }, ...ROOMS.slice(1)] });
         await select(page, "electricity");
-        await tapRoom(page, 0);
-        await expectOpen(page, "Hall");
-        await expect(panel(page).locator(".framed .empty")).toHaveText("Helman v této místnosti nemá žádná zařízení.");
-        await expect(panel(page).locator(".rooms .device")).toHaveCount(0);
+        /** A tap on the plan lists it between the others, a second one doesn't any more. */
+        const expectListedWhileOpen = async (closed: string[], open: string[]) => {
+            expect(await listedRooms(page)).toEqual(closed);
+            await tapRoom(page, 0);
+            await expectOpen(page, "Hall");
+            expect(await listedRooms(page)).toEqual(open);
+            await expect(panel(page).locator(".framed .empty")).toHaveText("Helman v této místnosti nemá žádná zařízení.");
+            await expect(panel(page).locator(".rooms .device")).toHaveCount(0);
+            await tapRoom(page, 0);
+            expect(await listedRooms(page)).toEqual(closed);
+        };
+        await expect(moreRooms(page)).toHaveText("Další místnosti: 1");
+        await expectListedWhileOpen(["2", "shared"], ["2", "shared", "0"]);
+        await tap(page, moreRooms(page));
+        await expectListedWhileOpen(["2", "shared", "1"], ["2", "shared", "1", "0"]);
+        await tap(page, panel(page).locator(".mode"));
+        await expectListedWhileOpen(["2", "1", "shared"], ["2", "0", "1", "shared"]);
+
+        await tap(page, panel(page).locator(".search-open"));
+        await panel(page).locator("input").fill("hall");
+        await settle(page);
+        await expect(panel(page).locator(".no-match")).toBeVisible();
     });
 
     test("the plan keeps its size beside the panel, under it on a narrow card, and after the window is resized", async ({ page }) => {

@@ -289,11 +289,9 @@ export function computeRoomTree(
     compareNames?: CompareNames,
 ): PlaceTree {
     const placedEntityIds = getRoomEntityIds(hass, room, elementDefaults);
-    const isInRoom = ({ device }: DeviceReading) =>
-        device.areaIds.includes(room.area!) || device.entityIds.some((id) => placedEntityIds.has(id));
     const unknown = readUnknownDevices(model, hass, placedEntityIds).map((reading) => createNode(model, reading));
     return {
-        nodes: getPlaceNodes(model, isInRoom, {
+        nodes: getPlaceNodes(model, isDeviceOf(room, placedEntityIds), {
             // Nothing counts in a room without an area
             isCountedHere: ({ device }) => device.countedAreaId === room.area,
             partOf: room.area ? "livePower" : undefined,
@@ -301,6 +299,11 @@ export function computeRoomTree(
         }),
         unknown: compareNames ? sortNodes(unknown, compareNames) : unknown,
     };
+}
+
+/** Whether a device is in the room: by its area, or by an element placed there. */
+function isDeviceOf(room: Room, placedEntityIds: Set<string>): (reading: DeviceReading) => boolean {
+    return ({ device }) => device.areaIds.includes(room.area!) || device.entityIds.some((id) => placedEntityIds.has(id));
 }
 
 /** The devices shared between rooms with everything above them, and the part of their power that counts as shared. */
@@ -454,28 +457,37 @@ export function keepSelection(
     return type === "device" ? toConsumer(id) : undefined;
 }
 
+/**
+ * Indexes of the rooms in which Helman has a device or a box, and of the open one. The others can exist only on the plan.
+ * It doesn't depend on any state, so that no toggle moves.
+ */
+export function getListedRooms(
+    model: ElectricityModel,
+    hass: HomeAssistant,
+    { rooms, element_defaults }: RoomsConfig,
+    openPlace?: ElectricityPlace,
+): number[] {
+    return [...rooms.keys()].filter((index) => index === openPlace || !!model.rooms[index]?.boxes.length
+        || model.devices.some(isDeviceOf(rooms[index], getRoomEntityIds(hass, rooms[index], element_defaults))));
+}
+
 /** Indexes of the rooms that use power, or of the listed ones, the largest consumer first. */
 export function getRoomsByPower({ rooms }: ElectricityModel, isListed?: (index: number) => boolean): number[] {
     const power = (index: number) => rooms[index]?.total.power ?? 0;
     return [...rooms.keys()].filter(isListed ?? ((index) => power(index) >= USING_FROM_W)).sort((a, b) => power(b) - power(a));
 }
 
-/** Indexes of all rooms, or of the listed ones, by name. */
-export function getRoomsByName(
-    hass: HomeAssistant,
-    { rooms }: RoomsConfig,
-    compareNames: CompareNames,
-    isListed: (index: number) => boolean = () => true,
-): number[] {
+/** The listed rooms by name. */
+export function getRoomsByName(hass: HomeAssistant, { rooms }: RoomsConfig, listed: number[], compareNames: CompareNames): number[] {
     const names = rooms.map((room) => getRoomName(hass, room));
-    return [...rooms.keys()].filter(isListed).sort((a, b) => compareNames(names[a], names[b]));
+    return [...listed].sort((a, b) => compareNames(names[a], names[b]));
 }
 
-/** Indexes of the other rooms: those without any power first, then as in the config. */
-export function getRoomsWithoutUse(model: ElectricityModel): number[] {
+/** The listed rooms that use no power: those without any power first, then as in the config. */
+export function getRoomsWithoutUse(model: ElectricityModel, listed: number[]): number[] {
     const using = new Set(getRoomsByPower(model));
     const rank = (index: number) => isWithoutPower(model.rooms[index]) ? 0 : 1;
-    return [...model.rooms.keys()].filter((index) => !using.has(index)).sort((a, b) => rank(a) - rank(b));
+    return listed.filter((index) => !using.has(index)).sort((a, b) => rank(a) - rank(b));
 }
 
 /** Whether a device's switch can be turned on and off. */
@@ -493,14 +505,15 @@ export function isWithoutPower(room: RoomElectricity | undefined): boolean {
  * What the text finds in the names of the devices, boxes and rooms, or `undefined` without a word in it.
  * Close spellings count only when nothing matches exactly.
  */
-export function searchElectricity(model: ElectricityModel, hass: HomeAssistant, { rooms }: RoomsConfig, text: string): ElectricityMatches | undefined {
+export function searchElectricity(model: ElectricityModel, hass: HomeAssistant, config: RoomsConfig, text: string): ElectricityMatches | undefined {
     if (wordsOf(text).length === 0) return undefined;
+    const listed = getListedRooms(model, hass, config);
     const search = (isClose: boolean): ElectricityMatches => {
         const match: NameMatch = (name) => matchName(text, name, isClose);
         return {
             devices: new Set(model.devices.filter(({ device }) => match(device.name)).map(({ device }) => device.id)),
             boxes: new Set(model.boxes.filter(({ box }) => match(box.displayName)).map(({ box }) => box.id)),
-            rooms: getRoomsByPower(model, (index) => match(getRoomName(hass, rooms[index])) !== null),
+            rooms: getRoomsByPower(model, (index) => listed.includes(index) && match(getRoomName(hass, config.rooms[index])) !== null),
             match,
         };
     };
@@ -517,7 +530,7 @@ export function getFoundSections(
     selection?: ElectricitySelection,
     compareNames?: CompareNames,
 ): Record<ElectricityList, TreeSection[]> {
-    const rooms = compareNames ? getRoomsByName(hass, config, compareNames, (index) => matches.rooms.includes(index)) : matches.rooms;
+    const rooms = compareNames ? getRoomsByName(hass, config, matches.rooms, compareNames) : matches.rooms;
     return {
         rooms: getPlaceSections(model, hass, config, rooms, selection, compareNames),
         consumers: getFoundConsumers(model, matches, selection, compareNames),

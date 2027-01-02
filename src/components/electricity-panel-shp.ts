@@ -8,6 +8,7 @@ import {
     getBoxSections,
     getConsumers,
     getFoundSections,
+    getListedRooms,
     getPlaceSections,
     getRoomsByName,
     getRoomsByPower,
@@ -486,16 +487,17 @@ export class ElectricityPanel extends LitElement {
         }
     }
 
-    /** With watts the rooms that use power, the shared power, and the other rooms: all of them, or only the open one. With toggles all rooms, then the shared power. */
+    /** With watts the rooms that use power, the shared power, and the other listed ones: all of them, or only the open one. With toggles the listed rooms, then the shared power. */
     private _renderRooms() {
         const shared = this.electricity.shared.devices.length > 0 ? ["shared" as const] : [];
         const renderPlaces = (places: ElectricityPlace[]) =>
             this._renderTree("rooms", getPlaceSections(this.electricity, this.hass, this.config, places, this.selection, this._byName));
-        if (!this._showsWatts) return renderPlaces([...getRoomsByName(this.hass, this.config, this._compareNames), ...shared]);
+        const openPlace = this.selection?.list === "rooms" ? this.selection.place : undefined;
+        const rooms = getListedRooms(this.electricity, this.hass, this.config, openPlace);
+        if (!this._showsWatts) return renderPlaces([...getRoomsByName(this.hass, this.config, rooms, this._compareNames), ...shared]);
 
-        const others = getRoomsWithoutUse(this.electricity);
-        const isOpen = (index: number) => this.selection?.list === "rooms" && this.selection.place === index;
-        const listed = this._showsAllRooms ? others : others.filter(isOpen);
+        const others = getRoomsWithoutUse(this.electricity, rooms);
+        const listed = this._showsAllRooms ? others : others.filter((index) => index === openPlace);
         const hiddenCount = others.length - listed.length;
         return html`
             ${renderPlaces([...getRoomsByPower(this.electricity), ...shared, ...listed])}
