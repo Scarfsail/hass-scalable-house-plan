@@ -7,6 +7,7 @@ import type { Room } from "../cards/types";
 import { getLocalizeFunction, localizeCount, type LocalizeFunction } from "../localize";
 import { getAreaName, getRoomName, shortenAreaNames } from "../utils/area-helpers";
 import {
+    canSwitch,
     DEFAULT_DEVICE_ICON,
     formatPower,
     getSelectionAbove,
@@ -26,6 +27,7 @@ import {
 import type { ElectricityDevice } from "../utils/helman";
 import type { NameMatch } from "../utils/name-search";
 import { BOX_ICON, electricityStyles, getStatusText, renderCount, renderDeviceIcon, renderName, renderPower, renderShareLine } from "./electricity-ui";
+import "./electricity-toggle-shp";
 
 /** Looks of the lines to the rows, the strongest first: the way to the selected row, the row's tone. */
 const LINE_LOOKS = ["way", "using", "idle", "no_power", "off"] as const;
@@ -45,7 +47,7 @@ interface HeadingRow {
     name: string;
     note?: string;
     value?: string;
-    /** For the share line. */
+    /** For the share line; missing when the value isn't watts. */
     power?: PowerTotal | null;
     /** After the name. */
     mark?: TemplateResult;
@@ -53,7 +55,7 @@ interface HeadingRow {
 
 /**
  * A list of the panel: rooms, consumers or distribution boxes, and in the open one its devices. A tap selects a row
- * and opens what is in it, nothing is switched.
+ * and opens what is in it, a tap on its toggle only switches the device.
  */
 @customElement("electricity-tree-shp")
 export class ElectricityTreeElement extends LitElement {
@@ -184,6 +186,12 @@ export class ElectricityTreeElement extends LitElement {
             border-radius: inherit;
         }
 
+        /* As wide next to a toggle or nothing as next to "No power" in the longest translation, so that a cut wraps no name and moves no toggle */
+        .under.toggles .select {
+            max-width: calc(100% - 22px - 12px - 12px - 80px);
+            margin-inline-end: auto;
+        }
+
         /* Takes the place of the icon alone; the tap area is as high as a usual row, up to the name */
         .detail {
             position: relative;
@@ -240,6 +248,8 @@ export class ElectricityTreeElement extends LitElement {
     @property({ attribute: false }) public rooms!: Room[];
     @property({ attribute: false }) public sections!: TreeSection[];
     @property({ attribute: false }) public list!: ElectricityList;
+    /** Instead of the toggles. */
+    @property({ type: Boolean }) public showsWatts = false;
     @property({ attribute: false }) public selection?: ElectricitySelection;
     /** With the tapped row. */
     @property({ attribute: false }) public onSelect!: (selection: ElectricitySelection | undefined, row: HTMLElement) => void;
@@ -351,7 +361,7 @@ export class ElectricityTreeElement extends LitElement {
                     </span>
                 </button>
                 ${mark ?? nothing}
-                ${value ? renderPower(value, undefined, this._localize) : nothing}
+                ${value && (this.showsWatts || power === undefined) ? renderPower(value, undefined, this._localize) : nothing}
                 ${renderShareLine(power ?? null, null, this.electricity.house, this.limits)}
             </div>
         `;
@@ -399,10 +409,10 @@ export class ElectricityTreeElement extends LitElement {
                                 ${notes.length > 0 ? html`<span class="note">${notes.map((note) => this._getNoteText(note)).join(" · ")}</span>` : nothing}
                             </span>
                         </button>
-                        ${renderPower(getStatusText(status, this._localize), whole, this._localize)}
+                        ${this.showsWatts ? renderPower(getStatusText(status, this._localize), whole, this._localize) : this._renderControl(node)}
                         ${renderShareLine(status.power, whole ?? null, this.electricity.house, this.limits)}
                     </div>
-                    ${under.length > 0 ? html`<div class="under">${repeat(under, ({ key }) => key, ({ look, render }, index) => render(html`
+                    ${under.length > 0 ? html`<div class="under ${this.showsWatts ? "" : "toggles"}">${repeat(under, ({ key }) => key, ({ look, render }, index) => render(html`
                         <span class="line down ${getStrongestLook(under.slice(index))}"></span>
                         <span class="line branch ${look}"></span>
                         ${index < under.length - 1 ? html`<span class="line past ${getStrongestLook(under.slice(index + 1))}"></span>` : nothing}
@@ -410,6 +420,26 @@ export class ElectricityTreeElement extends LitElement {
                 </div>
             </div>
         `;
+    }
+
+    /** A toggle, or a word for a problem and for what can't be switched here; nothing for a device without a control. */
+    private _renderControl({ device, status, isOn }: DeviceNode) {
+        const { switchEntityId, coverEntityId, name } = device;
+        const renderWord = (word: string) => renderPower(word, undefined, this._localize);
+        if (status.text === "no_power" || status.text === "unreachable") return renderWord(getStatusText(status, this._localize));
+        if (switchEntityId && canSwitch(this.hass.states, switchEntityId)) {
+            return html`
+                <electricity-toggle-shp
+                    .hass=${this.hass}
+                    .entityId=${switchEntityId}
+                    .label=${name}
+                    .on=${isOn}
+                    .cuts=${status.text === "off" && status.tone === "no_power"}
+                ></electricity-toggle-shp>
+            `;
+        }
+        const control = this.hass.states[switchEntityId ?? coverEntityId ?? ""];
+        return control ? renderWord(this.hass.formatEntityState(control)) : nothing;
     }
 
     private _getRowsUnder({ children, otherThings }: DeviceNode): LinkedRow[] {

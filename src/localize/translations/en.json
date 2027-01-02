@@ -50,6 +50,8 @@
     "normal_plan": "Normal plan",
     "electricity_view": "Electricity view",
     "house": "The house",
+    "show_toggles": "Show toggles",
+    "show_watts": "Show watts",
     "rooms_by_power": "Rooms",
     "more_rooms": "Show {count} more rooms",
     "more_rooms_one": "Show {count} more room",

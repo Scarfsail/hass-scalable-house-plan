@@ -21,11 +21,39 @@ export const toneStyles = css`
     }
 `;
 
+/** One button with two halves, the one of what is open lit. */
+export const switchStyles = css`
+    .switch {
+        display: flex;
+        padding: 3px;
+        border-radius: 999px;
+        font-size: 15px;
+        font-weight: 500;
+        white-space: nowrap;
+        --mdc-icon-size: 20px;
+    }
+
+    .half {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        border-radius: 999px;
+    }
+
+    .lit {
+        background: #ffc107;
+        color: #1c1c1c;
+    }
+`;
+
 /** Rows of the electricity panel. */
 export const electricityStyles = [toneStyles, css`
     /* Power in use: the watts and the line to the row. Darker in the light theme, to be read on white. */
     :host {
         --using-color: color-mix(in srgb, #3cb043 60%, var(--primary-text-color));
+        /* Not the red of the share line */
+        --no-power-color: color-mix(in srgb, #ef6c5a 80%, var(--primary-text-color));
     }
 
     button {
@@ -53,10 +81,10 @@ export const electricityStyles = [toneStyles, css`
         --mdc-icon-size: 22px;
     }
 
-    /* Under the watts, clear of the outline of a selected row. As long in every row, so that they compare; takes no tap from the row. */
+    /* Under the name, clear of the outline of a selected row. As long in every row, so that they compare; takes no tap from the row. */
     .share-line {
         position: absolute;
-        right: 8px;
+        left: 42px;
         bottom: 1px;
         width: 72px;
         height: 2px;
@@ -116,7 +144,10 @@ export const electricityStyles = [toneStyles, css`
         line-height: 18px;
     }
 
+    /* Up from the share line, which would cut its letters */
     .note {
+        position: relative;
+        top: -1px;
         color: var(--secondary-text-color);
         font-size: 12px;
         line-height: 14px;
@@ -159,9 +190,8 @@ export const electricityStyles = [toneStyles, css`
         color: var(--secondary-text-color);
     }
 
-    /* Not the red of the share line */
     .no_power .value {
-        color: color-mix(in srgb, #ef6c5a 80%, var(--primary-text-color));
+        color: var(--no-power-color);
     }
 `];
 
@@ -199,10 +229,10 @@ export function renderShareLine(part: PowerTotal | null, whole: PowerTotal | nul
 }
 
 /** A value, and under it the whole it is a part of. */
-export function renderPower(value: string, whole: PowerTotal | undefined, localize: LocalizeFunction, className = "value") {
+export function renderPower(value: string, whole: PowerTotal | undefined, localize: LocalizeFunction) {
     return html`
         <span class="power">
-            <span class=${className}>${value}</span>
+            <span class="value">${value}</span>
             ${whole ? html`<span class="whole">${localize("electricity.of_total").replace("{power}", () => formatPower(whole))}</span>` : nothing}
         </span>
     `;

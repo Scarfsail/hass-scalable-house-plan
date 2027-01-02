@@ -490,6 +490,13 @@ test("electricity view", async ({ page }) => {
     await shoot("electricity-view", card(page));
 });
 
+test("electricity view with watts", async ({ page }) => {
+    await openElectricityView(page);
+    await card(page).locator("electricity-panel-shp .mode").click();
+    await settle(page);
+    await shoot("electricity-watts", card(page));
+});
+
 test("electricity view of a room", async ({ page }) => {
     await openElectricityView(page);
     await selectInRoom(page, "Living room", "tv");
@@ -520,7 +527,6 @@ test("a breaker opened in its distribution box", async ({ page }) => {
 
 test("a consumer opened in the electricity panel", async ({ page }) => {
     await openElectricityView(page);
-    await card(page).locator("electricity-panel-shp .consumers + .more").click();
     await card(page).locator("electricity-panel-shp .consumers .device[data-device-id=breaker_lights]").click();
     await settle(page);
     await shoot("electricity-consumers", card(page));

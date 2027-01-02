@@ -50,6 +50,8 @@
     "normal_plan": "Běžný půdorys",
     "electricity_view": "Pohled na elektřinu",
     "house": "Celý dům",
+    "show_toggles": "Zobrazit vypínače",
+    "show_watts": "Zobrazit příkon",
     "rooms_by_power": "Místnosti",
     "more_rooms": "Další místnosti: {count}",
     "more_rooms_one": "Další místnosti: {count}",

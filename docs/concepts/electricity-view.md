@@ -1,14 +1,14 @@
 # Electricity view
 
-The normal plan shows what is on. The electricity view shows the same plan with what **uses power now**: every room is coloured by its watts, with the house's total in the corner, and rooms whose breakers are off are marked. A panel beside the plan lists all rooms, the house's largest consumers and the distribution boxes, those that use the most first. A tap opens a room, a box or a breaker in its place, and the plan shows where the selected device is connected.
+The normal plan shows what is on. The electricity view shows the same plan with what **uses power now**: every room is coloured by its watts, with the house's total in the corner, and rooms whose breakers are off are marked. A panel beside the plan lists the rooms, the house's consumers and the distribution boxes, and [switches](#toggles-or-watts) breakers and devices on and off. A tap opens a room, a box or a breaker in its place, and the plan shows where the selected device is connected.
 
 It needs [Helman](https://github.com/Scarfsail/hass-helman) 5.134 or newer with a house power sensor, because the card takes the devices, their power sensors and their breakers from Helman. Without it there is no switch and nothing changes. Helman's devices are read when the page loads, so reload it after changing them.
 
-[Unmeasured power](#what-counts-in-a-room) needs the Helman release with [Scarfsail/hass-helman#940](https://github.com/Scarfsail/hass-helman/issues/940). With an older one there is no "Other things" under a breaker and no "Not explained by any device" among the consumers, and the watts of "Other things" are missing from the rooms and boxes.
+[Unmeasured power](#what-counts-in-a-room) needs the Helman release with [Scarfsail/hass-helman#940](https://github.com/Scarfsail/hass-helman/issues/940). With an older one the lists with watts have no "Other things" under a breaker and no "Not explained by any device" among the consumers, and the watts of "Other things" are missing from the rooms and boxes.
 
 ![Willow Lane in the electricity view](../assets/images/electricity-view.png){ .shot }
 
-*A car is charging in the garage, the kitchen uses more than 300 W, the terrace has its sockets switched off, and the kids' room has no power at all. The Utility room is a dashboard room, so it stays as it is. The panel shows that most of the power comes from the grid, and lists the rooms by their watts, the five largest consumers and the boxes.*
+*A car is charging in the garage, the kitchen uses more than 300 W, the terrace has its sockets switched off, and the kids' room has no power at all. The Utility room is a dashboard room, so it stays as it is. The panel shows that most of the power comes from the grid, and lists the rooms and the consumers by name. Of the consumers, those that can be switched have a toggle.*
 
 ## The switch
 
@@ -18,7 +18,7 @@ From a room's detail the switch leads to the plan with that room open in the pan
 
 **Back** returns from the electricity view to the normal plan too, also when you came from a room's detail. The rooms, consumers, boxes and breakers that you open in the lists add no step for Back. The detail of a dashboard room over the view has a step of its own, so do its entities, and [Helman's detail](#the-house-and-its-sources) has its own steps. Forward opens the view again, with everything in the panel closed.
 
-The view returns to the normal plan by itself, 2 minutes after the last touch or typed letter by default, so a wall tablet doesn't stay in it. What is open in the panel closes with it; the panel's size and the folded lists stay. The time doesn't run while Helman's detail is open, and the view waits while a Home Assistant dialog, or a room of another plan card on the same page, is open over it.
+The view returns to the normal plan by itself, 2 minutes after the last touch or typed letter by default, so a wall tablet doesn't stay in it. What is open in the panel closes with it; the panel's size, the folded lists and the choice of toggles or watts stay. The time doesn't run while Helman's detail is open, and the view waits while a Home Assistant dialog, or a room of another plan card on the same page, is open over it.
 
 The electricity view has `view=electricity` in the page's address, the normal plan doesn't. So a refresh keeps the open view, and a link such as `/my-dashboard/plan?view=electricity` opens the electricity view when the page loads, with everything in the panel closed. Back from a link leaves the page.
 
@@ -57,7 +57,7 @@ The rooms and the shared power need not add up to the house. Devices without an 
 
 ## The panel
 
-The panel is always there in the electricity view: at the right of the plan, and on a card narrower than 800 pixels under it. Its header has [the house and its sources](#the-house-and-its-sources), the watts of the whole house, the [search](#search) and the [house mode](#the-house-mode). Under it are three lists: [**Rooms**](#the-rooms), [**Consumers**](#consumers) and [**Distribution boxes**](#distribution-boxes).
+The panel is always there in the electricity view: at the right of the plan, and on a card narrower than 800 pixels under it. Its header has [the house and its sources](#the-house-and-its-sources), the [search](#search), the [house mode](#the-house-mode) and the switch between [toggles and watts](#toggles-or-watts), with the watts of the whole house. Under it are three lists: [**Rooms**](#the-rooms), [**Consumers**](#consumers) and [**Distribution boxes**](#distribution-boxes).
 
 - **Beside the plan** the lists are below each other. A tap on the title of a list folds or unfolds it, and folding unselects what is selected in it. The title of the list you scroll through stays at the top.
 - **Under the plan** each list has a tab, and Rooms is open at first. Another tab unselects what is selected. A tap on the tab that is already open scrolls back to the top.
@@ -66,7 +66,28 @@ The header scrolls away with the lists, so that they can use the whole panel. On
 
 ![The electricity view on a phone](../assets/images/electricity-phone.png){ .shot width="320" }
 
-*On a phone the lists are tabs under the plan. Consumers has every device that uses power now.*
+*On a phone the lists are tabs under the plan. The breaker for the kids' room is off, so its toggle has a red outline.*
+
+### Toggles or watts
+
+The right side of the rows has either toggles, to switch what you have found, or watts, to see what uses power. The two-part button at the right of the header changes all lists: a toggle icon, and the house's watts, or a bolt while they are not known. The half of what you see is lit, and a tap anywhere on the button shows the other one. Toggles are there at first, and [each browser remembers](#the-size-of-the-panel) the choice. In a narrow panel the button can be on a second line of the header.
+
+**With toggles** every breaker and device with a switch, a light or another control that turns on and off has a toggle.
+
+- **A tap switches at once, also a breaker, without a confirmation.** It doesn't select the row. A breaker cuts everything under it, so mind what hangs on it, for example a fridge or the network.
+- **The toggle moves at once** and returns when the device doesn't report the new state within 2 seconds after the command, or as soon as the command fails.
+- **Orange** is on, grey is off. **A red outline** is off and cuts power: a breaker, or a plug with devices under it.
+- **No power** is there instead of a toggle when something above the device is off, and in a room whose breakers are all off. Turn on what has the red outline above it. **?** means that Home Assistant can't reach the device.
+- **A gate or an awning** that has only a cover shows its state as a word. So does a climate or a media player that can't be turned on and off. The controls are in the detail of each, behind the round icon.
+- **Everything else** has nothing on the right: a device without a control, the shared power, the boxes, and a room that has power.
+
+With toggles everything is listed, sorted by name, so no toggle moves under your finger and what you switch off stays in its place. "Other things" and "Not explained by any device" are left out, because they come and go with the power.
+
+![The electricity view with watts](../assets/images/electricity-watts.png){ .shot }
+
+*The same house with watts: the rooms and the consumers that use the most are first, the others are behind "Show more".*
+
+**With watts** the rows have what the devices use, and the lists are short, with the largest consumer first.
 
 ### The house and its sources
 
@@ -85,11 +106,13 @@ An older Helman has neither of them, and the header has the title "The house" in
 
 Beside the plan the panel can have from 300 pixels to 65% of the card's width, under it from 25% to 85% of the card's height, but at least 160 pixels.
 
-The size and the folded lists are remembered in the browser of each device, for all plan cards in it. So a wall tablet can have a wide panel and a phone a low one. A smaller window only makes the panel smaller for the time being.
+The size, the folded lists and the choice of toggles or watts are remembered in the browser of each device, for all plan cards in it. So a wall tablet can have a wide panel with watts and a phone a low one with toggles. A smaller window only makes the panel smaller for the time being.
 
 ### The rooms
 
-The rooms that use at least 1 W are first, the largest on top, then the power [shared between rooms](#shared-between-rooms). The order follows the watts as they change. **Show 6 more rooms** lists the rest: first the rooms without any power, then the others as in the card's configuration. Instead of watts a room whose breakers are all off has "No power". When only some of them are, the room keeps its watts, with the note "A breaker for lights is off", "A breaker for sockets is off" or both. A room without an area has no watts.
+With toggles all rooms are listed by name, then the power [shared between rooms](#shared-between-rooms). With watts the rooms that use at least 1 W are first, the largest on top, then the shared power. The order follows the watts as they change, and **Show 6 more rooms** lists the rest: first the rooms without any power, then the others as in the card's configuration.
+
+A room whose breakers are all off has "No power". When only some of them are, it has the note "A breaker for lights is off", "A breaker for sockets is off" or both. A room without an area has no watts.
 
 ### Opening a row
 
@@ -104,15 +127,15 @@ The rooms that use at least 1 W are first, the largest on top, then the power [s
 
 **A second tap** goes one level up: from a device to its plug or breaker, from there to the room or the box, and on the outermost row it closes it. One thing is selected in the whole panel, so opening another row closes the first one. A blue frame is around what is open, and another one around the selected breaker or plug with everything under it.
 
-**A tap on the plan** opens the same room in the list, and the list scrolls to it. When the rooms are folded, or another tab is open, it opens them too. A room that isn't listed, because it uses nothing, joins the list while it is open. An open room also stays listed when it stops using power, for example after you switched its only device off. Only a room with `show_as_dashboard` opens its usual detail on the plan, and in its place from the list.
+**A tap on the plan** opens the same room in the list, and the list scrolls to it. When the rooms are folded, or another tab is open, it opens them too. With watts a room that isn't listed, because it uses nothing, joins the list while it is open, and an open room stays listed when it stops using power. Only a room with `show_as_dashboard` opens its usual detail on the plan, and in its place from the list.
 
-A tap on the **round icon** of a device or a breaker selects it and opens its detail in Helman, or Home Assistant's more-info for a device that Helman doesn't know. None of the taps in the lists switches anything.
+A tap on the **round icon** of a device or a breaker selects it and opens its detail in Helman, or Home Assistant's more-info for a device that Helman doesn't know. Only a tap on a [toggle](#toggles-or-watts) switches anything.
 
-**The short line under the watts** is the row's share of the house's power now, in the colours of the rooms; it is yellow below the first limit too. The grey track stands for the whole house and is equally long in every row, so you can compare them at a glance. It is a plain share, so a charging car makes the others small, and one under 3% is only a dot. There is no line below 1 W or while the house's power is not known.
+**The short line under the name** is the row's share of the house's power now, in the colours of the rooms; it is yellow below the first limit too. The grey track stands for the whole house and is equally long in every row, so you can compare them at a glance. It is a plain share, so a charging car makes the others small, and one under 3% is only a dot. There is no line below 1 W or while the house's power is not known.
 
 ### The house mode
 
-The header has a button with Helman's current house mode. Tap it for a menu with all modes; a tap in the menu switches the mode at once, without a confirmation. The button changes when Helman reports the new mode. It is the only thing in the panel that switches anything.
+The header has a button with Helman's current house mode. Tap it for a menu with all modes; a tap in the menu switches the mode at once, without a confirmation. The button changes when Helman reports the new mode.
 
 The icons and colours of the modes come from Helman; a version that doesn't provide them has only the names. There is no button with fewer than two modes, or while the current mode is not known.
 
@@ -122,25 +145,27 @@ The icons and colours of the modes come from Helman; a version that doesn't prov
 
 *The TV is selected: it hangs on a smart plug, on the living room's breaker for sockets. The plan draws its way from the backed-up box in the Utility room.*
 
-An open room has the devices that serve its area and those whose element is placed in it, with the breakers and plugs above them. On each level the row with the most watts is first.
+An open room has the devices that serve its area and those whose element is placed in it, with the breakers and plugs above them. On each level they are sorted by name, with watts the one that uses the most is first.
 
 - **Breakers**: "4 rooms" is how many rooms one serves, and **Own breaker** is one appliance alone on its breaker.
 - **Under a breaker** are only its devices in this room. The others are in their rooms, and all of them under the breaker in its [box](#distribution-boxes).
-- **Other things** is the [unmeasured power](#what-counts-in-a-room) of a breaker or a plug, from 1 W. It is listed only when it counts in this room.
+- **Other things** is the [unmeasured power](#what-counts-in-a-room) of a breaker or a plug, from 1 W. It is listed only with watts, and only when it counts in this room.
 - **On the plan, but not in Helman**: lights, switches, fans, climate and media players placed in the room that Helman has no device for.
 - **Distribution boxes**, at the end: the boxes that are in the room, as links under a title of their own. A tap closes the room and opens the box in [its own list](#distribution-boxes). A link has no watts, because they aren't part of the room's, and the number on the room's icon doesn't count it.
 
 A room doesn't say which box feeds a breaker. Select the breaker, and the plan draws the way from it.
 
-Breakers and devices with others under them show **this room's part**, with the whole under it: a breaker for the lights of four rooms has "≈ 12 W" and "of 61 W". The line under the watts has both too, the part in colour and the whole in grey, or only the grey one when nothing is used here. "of …" is left out when the part is not below the whole or both read the same. Any other device shows its own reading, also when it counts in another room. A room without an area has no parts, only the whole.
+With watts, breakers and devices with others under them show **this room's part**, with the whole under it: a breaker for the lights of four rooms has "≈ 12 W" and "of 61 W". The line under the name has both too, also with toggles, the part in colour and the whole in grey, or only the grey one when nothing is used here. "of …" is left out when the part is not below the whole or both read the same. Any other device shows its own reading, also when it counts in another room. A room without an area has no parts, only the whole.
 
-**The small number on an icon** says how many rows are directly under a row, so that you see it before you tap. "Other things" is one of them, so the number can change by one when Helman's unmeasured power reaches 1 W or drops below it. In a room only the rows listed there count: the breaker for lights with four lamps has 5 in its box, and 2 in the living room with two of them. The numbers of the rooms are counted once: after a change in Helman or in Home Assistant's areas they may need a page reload.
+**The small number on an icon** says how many rows are directly under a row, so that you see it before you tap. With watts "Other things" is one of them, so the number can change by one when Helman's unmeasured power reaches 1 W or drops below it. In a room only the rows listed there count: the breaker for lights with four lamps has 4 in its box, or 5 with watts, and 2 in the living room with two of them. The numbers of the rooms are counted once: after a change in Helman or in Home Assistant's areas they may need a page reload.
 
 The colours mean the same for breakers and for every other device, and each says one thing:
 
 - **The icon** says whether it is on, as in Home Assistant: orange is on or open, grey is off, closed, without power or not reachable. A device without a switch, such as a fridge, is orange also at 0 W, because nothing is switched off. The icon of a box is orange when that of any breaker or device in it is; the boxes it feeds don't count.
 - **The watts** say whether it uses power: green from 1 W, white (dark in a light theme) for nothing. A charger that is switched off but still draws 5 W has a grey icon and green watts. The watts of rooms, of the shared power and of boxes are green from 1 W too.
-- **The line that leads to a row** has the colour of its watts, dashed when it is off or has no power.
+- **The line that leads to a row** has the colour of its watts, also with toggles, dashed when it is off or has no power.
+
+With watts a row shows these. With toggles only "?" and "No power" are there, in the same colours.
 
 | Row | Icon | Meaning |
 | --- | --- | --- |
@@ -157,9 +182,9 @@ The colours mean the same for breakers and for every other device, and each says
 
 ### Shared between rooms
 
-It opens from its row under the rooms and shows where the power that [counts in no single room](#what-counts-in-a-room) goes: the breakers and devices it comes from, the largest part first.
+It opens from its row under the rooms and shows where the power that [counts in no single room](#what-counts-in-a-room) goes: the breakers and devices it comes from, by name or with watts the largest part first.
 
-Breakers and plugs show the shared part with the whole under it: the breaker for lights has "18 W" and "of 61 W". Devices that count in a room of their own are in that room, not here. Under a name are at most two of the rooms the device serves and the number of the others.
+With watts, breakers and plugs show the shared part with the whole under it: the breaker for lights has "18 W" and "of 61 W". Devices that count in a room of their own are in that room, not here. Under a name are at most two of the rooms the device serves and the number of the others.
 
 The plan marks nothing until you select a device, and then shows its [way](#the-way-on-the-plan) with no room muted.
 
@@ -169,13 +194,13 @@ The plan marks nothing until you select a device, and then shows its [way](#the-
 
 *The breaker for lights is open among the consumers. The plan draws its way from its box to the four rooms it serves.*
 
-The consumers are the devices at the top of Helman's tree, mostly breakers, whatever room or box they are in. The one that uses the most is first, and the order follows the watts as they change. Under a name are the rooms it serves.
+The consumers are the devices at the top of Helman's tree, mostly breakers, whatever room or box they are in. Under a name are the rooms it serves. With toggles all of them are listed by name. With watts the one that uses the most is first, the order follows the watts as they change, and the list is short:
 
 - **Beside the plan** the list has the first five. Under the plan it has all that use at least 1 W.
 - **Show 5 more consumers** lists the rest, and says how many of them are switched off.
 - **Not explained by any device** is Helman's unmeasured power of the house, from 1 W. It comes after the devices that use power, beside the plan only with all consumers listed. It is no device, so it can't be selected. It is missing while Helman's value is not known.
 
-A consumer [opens](#opening-a-row) with everything under it, always whole as in a box. While it is open it stays listed, also when others use more or when it uses nothing any more.
+A consumer [opens](#opening-a-row) with everything under it, always whole as in a box. With watts it stays listed while it is open, also when others use more or when it uses nothing any more.
 
 ### Distribution boxes
 
@@ -183,9 +208,9 @@ A consumer [opens](#opening-a-row) with everything under it, always whole as in 
 
 *The backed-up box in the Utility room is selected. The violet arrow leads to the box in the garage, which it feeds.*
 
-The last list has all distribution boxes. The one that uses the most is first, and the order follows the watts as they change; a box without a reading is last. Its icon is orange when anything in the box is on, and grey when all is off.
+The last list has all distribution boxes by name. With watts the one that uses the most is first, and the order follows the watts as they change; a box without a reading is last. Its icon is orange when anything in the box is on, and grey when all is off.
 
-Tap a box to list its breakers and other devices with their rooms, the one that uses the most first; this order follows the watts too. "Fed by" names the box that feeds it, and a battery marks one that is backed up. A box on the plan is also a link at the end of its [room](#a-room).
+Tap a box to list its breakers and other devices with their rooms, in the same order. "Fed by" names the box that feeds it, and a battery marks one that is backed up. A box on the plan is also a link at the end of its [room](#a-room).
 
 ![A breaker opened in its distribution box](../assets/images/electricity-open-breaker.png){ .shot }
 
@@ -193,9 +218,9 @@ Tap a box to list its breakers and other devices with their rooms, the one that 
 
 **Tap a breaker or a plug** in the box to list everything under it, in all rooms. One breaker in the box is open at a time, and the panel scrolls to show the opened rows.
 
-**Other things**, the [unmeasured power](#what-counts-in-a-room) of the breaker or plug, has the room it counts in under the name, or nothing when Helman can't tell the room.
+**Other things**, listed with watts, is the [unmeasured power](#what-counts-in-a-room) of the breaker or plug. It has the room it counts in under the name, or nothing when Helman can't tell the room.
 
-A box counts what **its own breakers and devices** use, not the boxes it feeds, so no watt is in two boxes: the 7.4 kW of the box in the garage are not in the 1.0 kW of the one that feeds it. The line under the watts is the box's share of the house's power. "—" means that nothing in the box has a reading. Everything in a box is shown whole, never only a room's part.
+A box counts what **its own breakers and devices** use, not the boxes it feeds, so no watt is in two boxes: the 7.4 kW of the box in the garage are not in the 1.0 kW of the one that feeds it. The line under the name is the box's share of the house's power. "—" instead of its watts means that nothing in the box has a reading. Everything in a box is shown whole, never only a room's part.
 
 **"Not reachable. It may be switched off"** means that Home Assistant reaches none of the box's breakers and nothing in it uses power. The box may have been switched off by hand, or the network may be down: from Home Assistant both look the same.
 
@@ -205,7 +230,7 @@ A box counts what **its own breakers and devices** use, not the boxes it feeds, 
 
 *"room" finds five rooms, two breakers and two air conditioners under a third one, and both boxes in the utility room.*
 
-The magnifier in the header finds a room, a box, a breaker or a device by its name in the whole house, so you don't need to know its room or its breaker. While you search, the title and the watts are one small line above the field, and the house mode is hidden. The cross in the field or Esc closes the search and brings the normal lists back.
+The magnifier in the header finds a room, a box, a breaker or a device by its name in the whole house, so you don't need to know its room or its breaker. While you search, the title and the watts are one small line above the field, and the house mode and the switch between toggles and watts are hidden. The results have what you chose there, toggles or watts, in the same order as the lists. The cross in the field or Esc closes the search and brings the normal lists back.
 
 A name matches when it contains **every word** you type, in any order, whatever the case and accents: "obyv svet" finds "Světlo obývák". Only when nothing matches so, names with a small typo are found: one letter in a word of 4 to 7 letters, two in a longer one. Only names are searched, not the notes under them, the rooms of a device or entity IDs. "Other things" and devices that Helman doesn't know are never found.
 

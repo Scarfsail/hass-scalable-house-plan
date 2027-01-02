@@ -10,6 +10,7 @@ import {
     formatPower,
     getAreaPower,
     getBoxSections,
+    canSwitch,
     getConsumers,
     getFoundSections,
     getElectricityViewOptions,
@@ -19,6 +20,7 @@ import {
     getPlaceSections,
     getPowerLevel,
     getRoomCount,
+    getRoomsByName,
     getRoomsByPower,
     getRoomsWithoutUse,
     getSelectionAbove,
@@ -1448,6 +1450,85 @@ test.describe("a room's tree", () => {
             expect(keep("light", inMain)).toEqual(inConsumers("ceiling light"));
             expect(keep("lamp", inMain)).toBeUndefined();
         });
+    });
+
+    test.describe("by name, for the toggles", () => {
+        const byName = new Intl.Collator("cs", { numeric: true }).compare;
+        const inB = { areaIds: ["b"] };
+        const openHouse = (values: Values = {}) => open([
+            inBox("box 10", breaker("lights", { areaIds: ["a", "b"], children: [device("lamp 10"), device("lamp 2"), device("hall lamp", inB)] })),
+            inBox("box 10", breaker("dryer")), inBox("box 2", device("čerpadlo", inB)), inBox("box 2", device("camera", inB)),
+        ], {
+            "switch.lights": "on", "sensor.lights": 100, "sensor.lamp 10": 50, "sensor.lamp 2": 5, "sensor.hall lamp": 7, "switch.dryer": "off", "sensor.dryer": 0,
+            "sensor.čerpadlo": 30, "sensor.camera": 0, "sensor.house": 900, "light.spot_10": "on", "light.spot_2": "off", ...values,
+        }, {
+            boxes: [box("box 10"), box("box 2"), box("box 1")],
+            entities: [{ entity: "light.spot_10", plan: {} }, { entity: "light.spot_2", plan: {} }],
+        });
+        const openLights = ["lights", ["hall lamp", "lamp 2", "lamp 10"]];
+        const inList = (list: "consumers" | "boxes", id: string): ElectricitySelection => ({ list, type: "device", id });
+
+        test("the consumers with and without watts are one list with nothing left out, the same for any watts", () => {
+            const otherPower: Values = { "sensor.camera": 7000, "sensor.čerpadlo": 0, "sensor.lamp 2": 90, "switch.dryer": "on" };
+            for (const values of [{}, otherPower]) {
+                const { model } = openHouse(values);
+                for (const [narrow, showsAll] of [[false, false], [false, true], [true, false], [true, true]]) {
+                    const { sections, ...rest } = getConsumers(model, { narrow, showsAll }, inList("consumers", "lights"), byName);
+                    expect(outline(sections)).toEqual(["camera", "čerpadlo", "dryer", openLights].map((row) => ["consumer", [row]]));
+                    expect(rest).toEqual({ hiddenCount: 0, hiddenOffCount: 0, isLong: false });
+                }
+            }
+        });
+
+        test("the boxes, what is in them and what is under a breaker", () => {
+            const { model } = openHouse();
+            expect(outline(getBoxSections(model, inList("boxes", "lamp 2"), byName))).toEqual([["box 1", []], ["box 2", []], ["box 10", ["dryer", openLights]]]);
+        });
+
+        test("a room with what Helman doesn't know, and the shared power", () => {
+            const { model, hass, rooms } = openHouse();
+            const { nodes, unknown } = computeRoomTree(model, hass, rooms[0], undefined, byName);
+            expect([idsOf(nodes), idsOf(unknown)]).toEqual([["dryer", ["lights", ["lamp 2", "lamp 10"]]], ["light.spot_2", "light.spot_10"]]);
+            const shared = open([device("b 10", { areaIds: ["a", "b"] }), device("b 9", { areaIds: ["a", "b"] })], { "sensor.b 10": 40 }).model;
+            expect(idsOf(computeSharedTree(shared, byName).nodes)).toEqual(["b 9", "b 10"]);
+        });
+
+        test("nothing has other things, nor are they counted", () => {
+            const { model, hass, rooms } = openHouse();
+            const unmeasured = ({ otherThings, count }: DeviceNode) => [otherThings?.power.power, count];
+            const lights = (compareNames?: typeof byName) => [
+                getConsumers(model, { narrow: false, showsAll: true }, inList("consumers", "lights"), compareNames).sections,
+                getBoxSections(model, inList("boxes", "lights"), compareNames),
+            ].map((sections) => unmeasured(sections.flatMap(({ nodes }) => nodes).find(({ device }) => device.id === "lights")!));
+            expect(lights()).toEqual([[38, 4], [38, 4]]);
+            expect(lights(byName)).toEqual([[undefined, 3], [undefined, 3]]);
+            expect(computeSharedTree(model).nodes.map(unmeasured)).toEqual([[38, 1]]);
+            expect(computeSharedTree(model, byName).nodes.map(unmeasured)).toEqual([[undefined, 0]]);
+            expect(getPlaceSections(model, hass, { rooms }, [0], undefined, byName)[0].count).toBe(4);
+        });
+
+        test("the rooms, all or the found ones, and what else a search finds", () => {
+            const { model, hass, rooms } = openHouse();
+            const names = { a: "Room 10", b: "Room 9", c: "Hall", d: "room 1", e: "Šatna" };
+            Object.assign(hass, { areas: Object.fromEntries(Object.entries(names).map(([id, name]) => [id, { name }])) });
+            expect(getRoomsByName(hass, { rooms }, byName).map((index) => rooms[index].area)).toEqual(["c", "d", "b", "a", "e"]);
+
+            const find = (text: string, compareNames?: typeof byName) => {
+                const found = getFoundSections(model, hass, { rooms }, searchElectricity(model, hass, { rooms }, text)!, undefined, compareNames);
+                return [found.rooms, found.consumers, found.boxes].map(outline);
+            };
+            expect(find("room")[0]).toEqual([[0, []], [1, []], [3, []]]);
+            expect(find("room", byName)[0]).toEqual([[3, []], [1, []], [0, []]]);
+            expect(find("r", byName)[1]).toEqual(["camera", "čerpadlo", "dryer"].map((id) => ["consumer", [id]]));
+            expect(find("lamp", byName)[1]).toEqual([["consumer", [openLights]]]);
+            expect(find("box", byName)[2]).toEqual([["box 1", []], ["box 2", []], ["box 10", []]]);
+        });
+    });
+
+    test("only a climate and a media player need both on and off to be switched", () => {
+        const states = Object.fromEntries([["climate.both", 1 | 128 | 256], ["climate.on", 128], ["climate.none", undefined], ["media_player.both", 384], ["media_player.off", 256], ["light.x", undefined], ["switch.x", 0]]
+            .map(([id, supported_features]) => [id, { attributes: { supported_features } }])) as unknown as HomeAssistant["states"];
+        expect(Object.keys(states).filter((id) => canSwitch(states, id))).toEqual(["climate.both", "media_player.both", "light.x", "switch.x"]);
     });
 });
 
